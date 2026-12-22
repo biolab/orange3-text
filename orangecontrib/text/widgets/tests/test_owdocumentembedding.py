@@ -122,6 +122,7 @@ class TestOWDocumentEmbedding(WidgetTest):
 
     def test_download_marks(self):
         model = self.widget.embedders_model
+        self.widget._update_download_marks()
         self.assertEqual("✓", model.item(0, DOWNLOADED_COLUMN).text())
         FakeModel.cached = False
         self.widget._update_download_marks()
