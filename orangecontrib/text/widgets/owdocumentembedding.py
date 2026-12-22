@@ -1,64 +1,105 @@
-from typing import Dict, Optional, Any
+from typing import Any, Dict, Optional
 
-from AnyQt.QtCore import Qt
-from AnyQt.QtWidgets import QVBoxLayout, QPushButton, QStyle
-from Orange.misc.utils.embedder_utils import EmbeddingConnectionError
+import requests
+from AnyQt.QtCore import Qt, QItemSelectionModel
+from AnyQt.QtGui import QStandardItem, QStandardItemModel
+from AnyQt.QtWidgets import (
+    QAbstractItemView,
+    QFormLayout,
+    QHeaderView,
+    QPushButton,
+    QSizePolicy,
+    QStyle,
+    QTableView,
+    QVBoxLayout,
+    QWidget,
+)
 from Orange.widgets import gui
 from Orange.widgets.settings import Setting
+from Orange.widgets.utils.concurrent import TaskState
 from Orange.widgets.widget import Msg, Output, OWWidget
 
 from orangecontrib.text.corpus import Corpus
-from orangecontrib.text.language import (
-    ISO2LANG, DEFAULT_LANGUAGE, LanguageModel, LANG2ISO
-)
-from orangecontrib.text.vectorization.document_embedder import (
+from orangecontrib.text.language import DEFAULT_LANGUAGE, LANG2ISO, LanguageModel
+from orangecontrib.text.vectorization.text_embedder import (
     AGGREGATORS,
-    AGGREGATORS_ITEMS,
-    DocumentEmbedder,
-    LANGUAGES,
+    DEFAULT_EMBEDDER,
+    FASTTEXT_LANGUAGES,
+    MODELS,
+    TextEmbedder,
+    max_tokens,
 )
-from orangecontrib.text.vectorization.sbert import SBERT
 from orangecontrib.text.widgets.utils.owbasevectorizer import (
     OWBaseVectorizer,
     Vectorizer,
 )
 
+# kept for compatibility (settings migration, imports)
+LANGUAGES = FASTTEXT_LANGUAGES
+
+KeyRole = Qt.UserRole + 1
+DOWNLOADED_COLUMN = 6
+
 
 class EmbeddingVectorizer(Vectorizer):
     skipped_documents = None
+    n_truncated = 0
+
+    def run(self, hidden: bool, task_state: TaskState):
+        model = self.method.model(self.corpus.language)
+        if self.new_corpus is None and not model.is_cached():
+            def progress(count, total):
+                if task_state.is_interruption_requested():
+                    raise Exception  # pylint: disable=broad-exception-raised
+                if total > 0:
+                    task_state.set_progress_value(count / total * 100)
+
+            task_state.set_status("Downloading model ...")
+            try:
+                model.download(progress_callback=progress)
+            finally:
+                task_state.set_status("")
+                task_state.set_progress_value(0)
+        super().run(hidden, task_state)
 
     def _transform(self, callback):
         embeddings, skipped = self.method.transform(self.corpus, callback=callback)
         self.new_corpus = embeddings
         self.skipped_documents = skipped
+        self.n_truncated = self.method.n_truncated
 
 
 class OWDocumentEmbedding(OWBaseVectorizer):
     name = "Document Embedding"
     description = "Document embedding using pretrained models."
-    keywords = "embedding, document embedding, fasttext, bert, sbert"
+    keywords = (
+        "embedding, document embedding, text embedding, fasttext, bert, sbert, "
+        "harrier, minilm, e5, nomic, bge, qwen, specter"
+    )
     icon = "icons/TextEmbedding.svg"
     priority = 300
 
     buttons_area_orientation = Qt.Vertical
-    settings_version = 3
-
-    Methods = [SBERT, DocumentEmbedder]
+    settings_version = 4
 
     class Outputs(OWBaseVectorizer.Outputs):
         skipped = Output("Skipped documents", Corpus)
 
     class Error(OWWidget.Error):
         no_connection = Msg(
-            "No internet connection. Please establish a connection or use "
-            "another vectorizer."
+            "The model could not be downloaded. Please check the internet "
+            "connection."
         )
+        download_error = Msg("The model could not be downloaded: {}")
         unexpected_error = Msg("Embedding error: {}")
 
     class Warning(OWWidget.Warning):
-        unsuccessful_embeddings = Msg("Some embeddings were unsuccessful.")
+        unsuccessful_embeddings = Msg(
+            "{} documents without known words were skipped."
+        )
+        truncated = Msg("{} documents were truncated to {} tokens.")
 
-    method: int = Setting(default=0)
+    embedder: str = Setting(default=DEFAULT_EMBEDDER)
     language: str = Setting(default=DEFAULT_LANGUAGE, schema_only=True)
     aggregator: str = Setting(default="Mean")
 
@@ -74,41 +115,158 @@ class OWDocumentEmbedding(OWBaseVectorizer):
         self.__pending_language = self.language
 
     def create_configuration_layout(self):
+        if self.embedder not in MODELS:
+            self.embedder = DEFAULT_EMBEDDER
         layout = QVBoxLayout()
-        rbtns = gui.radioButtons(None, self, "method", callback=self.on_change)
-        layout.addWidget(rbtns)
 
-        gui.appendRadioButton(rbtns, "Multilingual SBERT")
-        gui.appendRadioButton(rbtns, "fastText:")
-        ibox = gui.indentedBox(rbtns)
+        self.embedders_model = QStandardItemModel(self)
+        self.embedders_model.setHorizontalHeaderLabels(
+            ["Model", "Year", "Size", "Dims", "Max tokens", "Typical use", ""]
+        )
+        tooltips = [
+            None, "Year of publication", "Number of parameters",
+            "Embedding dimensions",
+            "Documents are truncated to this number of tokens", None,
+            "Downloaded",
+        ]
+        for column, tip in enumerate(tooltips):
+            if tip:
+                self.embedders_model.horizontalHeaderItem(column).setToolTip(tip)
+        for key, info in MODELS.items():
+            tokens = max_tokens(key)
+            row = [
+                QStandardItem(info["name"]),
+                QStandardItem(str(info["year"])),
+                QStandardItem(info["size"]),
+                QStandardItem(str(info["dims"])),
+                QStandardItem(f"{tokens:,}" if tokens else "–"),
+                QStandardItem(info["use"]),
+                QStandardItem(),
+            ]
+            row[0].setData(key, KeyRole)
+            for item in row:
+                item.setEditable(False)
+                item.setToolTip(info["description"])
+            for item in row[1:5]:
+                item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            row[DOWNLOADED_COLUMN].setTextAlignment(Qt.AlignCenter)
+            self.embedders_model.appendRow(row)
+
+        view = self.embedders_view = QTableView(
+            selectionBehavior=QAbstractItemView.SelectRows,
+            selectionMode=QAbstractItemView.SingleSelection,
+            editTriggers=QAbstractItemView.NoEditTriggers,
+            showGrid=False,
+            cornerButtonEnabled=False,
+            wordWrap=False,
+            horizontalScrollBarPolicy=Qt.ScrollBarAlwaysOff,
+        )
+        view.setModel(self.embedders_model)
+        view.verticalHeader().hide()
+        view.verticalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        header = view.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(0, QHeaderView.Stretch)
+        header.setHighlightSections(False)
+        view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        layout.addWidget(view)
+
+        self.fasttext_box = QWidget()
+        form = QFormLayout(self.fasttext_box)
+        form.setContentsMargins(0, 0, 0, 0)
         self.language_cb = gui.comboBox(
-            ibox,
+            None,
             self,
             "language",
-            model=LanguageModel(languages=LANGUAGES),
-            label="Language:",
+            model=LanguageModel(languages=FASTTEXT_LANGUAGES),
             sendSelectedValue=True,  # value is actual string not index
-            orientation=Qt.Horizontal,
-            callback=self.on_change,
+            callback=self._on_language_changed,
             searchable=True,
         )
         self.aggregator_cb = gui.comboBox(
-            ibox,
+            None,
             self,
             "aggregator",
-            items=AGGREGATORS_ITEMS,
-            label="Aggregator:",
+            items=AGGREGATORS,
             sendSelectedValue=True,  # value is actual string not index
-            orientation=Qt.Horizontal,
             callback=self.on_change,
-            searchable=True,
         )
+        form.addRow("Language:", self.language_cb)
+        form.addRow("Aggregator:", self.aggregator_cb)
+        layout.addWidget(self.fasttext_box)
+
+        self._update_download_marks()
+        self._fit_view()
+        self._select_embedder_row()
+        view.selectionModel().selectionChanged.connect(self._on_embedder_selected)
         return layout
+
+    def _fit_view(self):
+        view = self.embedders_view
+        view.resizeColumnsToContents()
+        header = view.horizontalHeader()
+        width = sum(header.sectionSize(i) for i in range(header.count()))
+        height = header.sizeHint().height() + sum(
+            view.rowHeight(i) for i in range(self.embedders_model.rowCount())
+        )
+        frame = 2 * view.frameWidth()
+        view.setMinimumWidth(width + frame + 24)
+        view.setFixedHeight(height + frame)
+
+    def _row_of(self, key: str) -> int:
+        for row in range(self.embedders_model.rowCount()):
+            if self.embedders_model.item(row, 0).data(KeyRole) == key:
+                return row
+        return 0
+
+    def _select_embedder_row(self):
+        index = self.embedders_model.index(self._row_of(self.embedder), 0)
+        self.embedders_view.selectionModel().select(
+            index,
+            QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows,
+        )
+        self.embedders_view.setCurrentIndex(index)
+        self.embedders_view.scrollTo(index)
+        self._update_embedder_controls()
+
+    def _update_embedder_controls(self):
+        self.fasttext_box.setVisible(self.embedder == "fasttext")
+
+    def _update_download_marks(self):
+        for row in range(self.embedders_model.rowCount()):
+            key = self.embedders_model.item(row, 0).data(KeyRole)
+            try:
+                language = self.language
+                cached = TextEmbedder(key, language=language).model().is_cached()
+            except ValueError:
+                cached = False
+            item = self.embedders_model.item(row, DOWNLOADED_COLUMN)
+            item.setText("✓" if cached else "")
+            size = MODELS[key]["download"]
+            item.setToolTip(
+                "Downloaded" if cached
+                else f"Downloads ≈{size:,} MB on first use"
+            )
+
+    def _on_embedder_selected(self):
+        rows = self.embedders_view.selectionModel().selectedRows()
+        if not rows:  # keep the selection
+            self._select_embedder_row()
+            return
+        key = rows[0].data(KeyRole)
+        if key != self.embedder:
+            self.embedder = key
+            self._update_embedder_controls()
+            self.on_change()
+
+    def _on_language_changed(self):
+        self._update_download_marks()
+        self.on_change()
 
     @OWBaseVectorizer.Inputs.corpus
     def set_data(self, corpus):
         # set language from corpus as selected language
-        if corpus and corpus.language in LANGUAGES:
+        if corpus and corpus.language in FASTTEXT_LANGUAGES:
             self.language = corpus.language
         else:
             # if Corpus's language not supported use default language
@@ -119,18 +277,18 @@ class OWDocumentEmbedding(OWBaseVectorizer):
             self.language = self.__pending_language
             self.__pending_language = None
 
+        self._update_download_marks()
         super().set_data(corpus)
 
-    def update_method(self):
-        disabled = self.method == 0
-        self.aggregator_cb.setDisabled(disabled)
-        self.language_cb.setDisabled(disabled)
-        self.vectorizer = EmbeddingVectorizer(self.init_method(), self.corpus)
-
     def init_method(self):
-        params = dict(language=self.language, aggregator=self.aggregator)
-        kwargs = ({}, params)[self.method]
-        return self.Methods[self.method](**kwargs)
+        if self.aggregator not in AGGREGATORS:
+            self.aggregator = "Mean"
+        return TextEmbedder(
+            self.embedder, language=self.language, aggregator=self.aggregator
+        )
+
+    def update_method(self):
+        self.vectorizer = EmbeddingVectorizer(self.init_method(), self.corpus)
 
     @gui.deferred
     def commit(self):
@@ -141,16 +299,24 @@ class OWDocumentEmbedding(OWBaseVectorizer):
 
     def on_done(self, result):
         self.cancel_button.setDisabled(True)
+        self._update_download_marks()
         skipped = self.vectorizer.skipped_documents
         self.Outputs.skipped.send(skipped)
         if skipped is not None and len(skipped) > 0:
-            self.Warning.unsuccessful_embeddings()
+            self.Warning.unsuccessful_embeddings(len(skipped))
+        if self.vectorizer.n_truncated:
+            self.Warning.truncated(
+                self.vectorizer.n_truncated, f"{max_tokens(self.embedder):,}"
+            )
         super().on_done(result)
 
     def on_exception(self, ex: Exception):
         self.cancel_button.setDisabled(True)
-        if isinstance(ex, EmbeddingConnectionError):
+        self._update_download_marks()
+        if isinstance(ex, (requests.ConnectionError, requests.Timeout)):
             self.Error.no_connection()
+        elif isinstance(ex, requests.HTTPError):
+            self.Error.download_error(str(ex))
         else:
             self.Error.unexpected_error(str(ex))
         self.cancel()
@@ -169,22 +335,13 @@ class OWDocumentEmbedding(OWBaseVectorizer):
                 settings["language"] = LANGUAGES[settings["language"]]
             if "aggregator" in settings:
                 settings["aggregator"] = AGGREGATORS[settings["aggregator"]]
-        if version is None or version < 3 and "language" in settings:
+        if (version is None or version < 3) and "language" in settings:
             # before version 3 language settings were language names, transform to ISO
             settings["language"] = LANG2ISO[settings["language"]]
-
-    def send_report(self):
-        if self.method == 0:
-            self.report_items((
-                ("Embedder", "Multilingual SBERT"),
-            ))
-        if self.method == 1:
-            items = (
-                ("Embedder", "fastText"),
-                ("Language", ISO2LANG[self.language]),
-                ("Aggregator", self.aggregator),
-            )
-            self.report_items(items)
+        if version is None or version < 4:
+            # before version 4, embedders were server-based: 0 - SBERT, 1 - fastText
+            method = settings.pop("method", 0)
+            settings["embedder"] = "fasttext" if method == 1 else "sbert"
 
 
 if __name__ == "__main__":
