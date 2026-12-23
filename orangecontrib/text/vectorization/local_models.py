@@ -4,7 +4,8 @@ Local text embedding models.
 Weights of transformer models are converted from Hugging Face to float16 NumPy
 archives (`TransformerModel.convert_from_hf`); fastText models are reduced to
 the most frequent words of Common Crawl vectors
-(`FastTextModel.convert_from_source`). Like Image Analytics' embedders,
+(`FastTextModel.convert_from_source`) and ConceptNet Numberbatch is split by
+languages (`NumberbatchModel.convert_from_source`). Like Image Analytics' embedders,
 converted models are downloaded from a Hugging Face repository (`HF_REPO_ID`)
 on first use and stored in Orange's data directory. Transformers are computed
 with NumPy (see `numpy_transformers.py`).
@@ -447,23 +448,55 @@ class SBERT(TransformerModel):
     MaxTokens = 128  # as on the server
 
 
-class FastTextModel(LocalModel):
+class EmbeddingGemma(TransformerModel):
     """
-    Common Crawl fastText word vectors (Grave et al., 2018), reduced to the
-    `VocabularySize` most frequent words. A document embedding aggregates
-    vectors of its tokens; tokens not in the vocabulary (also in lowercase)
-    are ignored.
+    Google's EmbeddingGemma. Use and distribution of the model are subject to
+    the Gemma Terms of Use (https://ai.google.dev/gemma/terms).
     """
-    VocabularySize = 200_000
+    name = "embeddinggemma-300m"
+    HFSource = "google/embeddinggemma-300m"
+    Network = nt.EmbeddingGemma
+    NetworkArgs = {"heads": 3, "kv_heads": 1}
+    Pooling = "mean"
+    Instructions = {
+        "Document": "title: none | text",
+        "Similar meaning": "task: sentence similarity | query",
+        "Clustering": "task: clustering | query",
+        "Classification": "task: classification | query",
+    }
+    PromptTemplate = "{}: "
+    MaxTokens = 2048
+
+    @classmethod
+    def _source_weights(cls) -> dict:
+        weights = super()._source_weights()
+        # two linear layers without activations are the same as one
+        first, second = (
+            cls._hf_weights(cls.HFSource, f"{d}/model.safetensors")["linear.weight"]
+            for d in ("2_Dense", "3_Dense")
+        )
+        weights["projection.weight"] = second.float() @ first.float()
+        return weights
+
+
+class WordVectors(LocalModel):
+    """
+    Word vectors for a language. A document embedding aggregates vectors of its
+    tokens; tokens not in the vocabulary (also in lowercase) are ignored.
+    """
+    #: Prefix of file names
+    Prefix: ClassVar[str]
+    #: Languages whose words are in the files of another language
+    LanguageAliases: ClassVar[dict[str, str]] = {}
+    #: Languages offered in the widget for which there are no vectors
+    MissingLanguages: ClassVar[tuple[str, ...]] = ()
     Dim = 300
-    SourceURL = (
-        "https://dl.fbaipublicfiles.com/fasttext/vectors-crawl/cc.{}.300.vec.gz"
-    )
     Aggregators = {"Mean": np.mean, "Sum": np.sum, "Max": np.max, "Min": np.min}
 
     def __init__(self, language: str):
         self.language = language
-        self.name = f"fasttext-{language}"
+        file_language = self.LanguageAliases.get(language, language)
+        self.name = f"{self.Prefix}-{file_language}"
         self._vocabulary = None
         self._vectors = None
 
@@ -517,6 +550,26 @@ class FastTextModel(LocalModel):
         callback(1)
         return embeddings
 
+    def _save(self, words: list[str], vectors: np.ndarray):
+        with atomic_update(cached_path(self.vectors_filename)) as f:
+            np.save(f, vectors)
+        with atomic_update(
+            cached_path(self.vocabulary_filename), "w", encoding="utf-8", newline=""
+        ) as f:
+            f.write("\n".join(words))
+
+
+class FastTextModel(WordVectors):
+    """
+    Common Crawl fastText word vectors (Grave et al., 2018), reduced to the
+    `VocabularySize` most frequent words
+    """
+    Prefix = "fasttext"
+    VocabularySize = 200_000
+    SourceURL = (
+        "https://dl.fbaipublicfiles.com/fasttext/vectors-crawl/cc.{}.300.vec.gz"
+    )
+
     def convert_from_source(self):
         """
         Convert the most frequent words of Common Crawl vectors (the file is
@@ -539,10 +592,41 @@ class FastTextModel(LocalModel):
                     continue
                 vectors[len(words)] = np.array(parts[1:], dtype=np.float32)
                 words.append(parts[0])
-        vectors = vectors[: len(words)]
-        with atomic_update(cached_path(self.vectors_filename)) as f:
-            np.save(f, vectors)
-        with atomic_update(
-            cached_path(self.vocabulary_filename), "w", encoding="utf-8", newline=""
-        ) as f:
-            f.write("\n".join(words))
+        self._save(words, vectors[: len(words)])
+
+
+class NumberbatchModel(WordVectors):
+    """
+    ConceptNet Numberbatch 19.08 word vectors (Speer et al., 2017), which
+    combine distributional semantics with a knowledge graph. Vectors of
+    different languages are in the same space. Phrases are omitted.
+    """
+    Prefix = "numberbatch"
+    # ConceptNet joins Indonesian with Malay, and both Norwegian standards
+    LanguageAliases = {"id": "ms", "nn": "no"}
+    MissingLanguages = ("bn", "ne", "tg")
+    SourceURL = (
+        "https://conceptnet.s3.amazonaws.com/downloads/2019/numberbatch/"
+        "numberbatch-19.08.txt.gz"
+    )
+
+    @classmethod
+    def convert_from_source(cls, languages: Sequence[str]):
+        """
+        Convert vectors for given languages; all are in one (3 GB) file, with
+        lines such as "/c/en/word 0.1 0.2 ...".
+        """
+        found = {language: ([], []) for language in languages}
+        with requests.get(cls.SourceURL, stream=True) as r:
+            r.raise_for_status()
+            lines = gzip.GzipFile(fileobj=r.raw)
+            next(lines)  # header: number of words and dimension
+            for line in lines:
+                uri, _, values = line.partition(b" ")
+                _, _, language, word = uri.decode("utf-8").split("/", 3)
+                if language in found and "_" not in word:
+                    words, vectors = found[language]
+                    words.append(word)
+                    vectors.append(np.array(values.split(), dtype=np.float16))
+        for language, (words, vectors) in found.items():
+            cls(language)._save(words, np.array(vectors))

@@ -1,3 +1,5 @@
+import gzip
+import io
 import os
 import pickle
 import tempfile
@@ -143,12 +145,12 @@ class TestTransformerModel(TempHubMixin, unittest.TestCase):
         self.assertNotEqual(model.cache_key("a"), lm.MiniLM().cache_key("b"))
         self.assertEqual(model.cache_key("a"), lm.E5Small().cache_key("a"))
 
-
     def test_prompt(self):
         # changing these prompts would change embeddings in existing workflows
         similar = "Instruct: Retrieve semantically similar text\nQuery:"
         for model, prompt in (
-            (lm.Harrier, ""), (lm.Qwen3, ""), (lm.E5Small, "query: "), (lm.Nomic, "clustering: "),
+            (lm.Harrier, ""), (lm.Qwen3, ""),
+            (lm.E5Small, "query: "), (lm.Nomic, "clustering: "),
             (lm.MiniLM, ""), (lm.BGEM3, ""),
         ):
             self.assertEqual(prompt, model().prompt)
@@ -175,17 +177,20 @@ class TestNumpyTransformers(unittest.TestCase):
     def test_attention(self):
         rng = np.random.default_rng(0)
         q, k, v = rng.normal(size=(3, 2, 3, 10, 4)).astype(np.float32)
-        for causal in (False, True):
+        for causal, window in ((False, None), (True, None), (False, 3)):
             scores = np.einsum("dhqi,dhki->dhqk", q, k) / 2
             if causal:
                 scores[..., np.triu(np.ones((10, 10), bool), 1)] = -np.inf
+            if window:
+                far = np.abs(np.subtract.outer(range(10), range(10))) >= window
+                scores[..., far] = -np.inf
             scores = np.exp(scores)
             scores /= scores.sum(axis=-1, keepdims=True)
             expected = np.einsum("dhqk,dhki->dqhi", scores, v).reshape(20, 12)
             for block in (3, 5, 256):  # results do not depend on blocks
                 with patch.object(nt, "ATTENTION_BLOCK", block):
                     np.testing.assert_allclose(
-                        nt.attention(q, k, v, causal), expected, atol=1e-5
+                        nt.attention(q, k, v, causal, window), expected, atol=1e-5
                     )
 
     def test_networks(self):
@@ -208,6 +213,27 @@ class TestNumpyTransformers(unittest.TestCase):
                 network(ids[:, :4]), network(ids)[:, :4], atol=1e-4
             )
 
+    def test_embedding_gemma(self):
+        weights = random_weights(
+            {**DECODER_SHAPES, "projection.weight": (8, 8)}
+        )
+        args = {"heads": 4, "kv_heads": 2}
+        ids = np.arange(6)[None]
+        changed = np.array([[0, 1, 2, 3, 4, 9]])
+
+        def affected(window, step):
+            """Tokens affected by the change of the last one"""
+            with patch.multiple(
+                nt.EmbeddingGemma, Window=window, GlobalAttentionStep=step
+            ):
+                network = nt.EmbeddingGemma(weights, **args)
+                return ~np.isclose(network(ids), network(changed)).all(axis=2)[0]
+
+        # with two local layers, changes propagate for one token per layer
+        np.testing.assert_equal([0, 0, 0, 1, 1, 1], affected(2, 6))
+        # the second layer is global
+        np.testing.assert_equal([1] * 6, affected(2, 2))
+
     def test_values(self):
         """
         Computed when embeddings of all models matched those of the original
@@ -224,6 +250,37 @@ class TestNumpyTransformers(unittest.TestCase):
         ):
             hidden = network(random_weights(shapes), **args)(np.array([[1, 2, 3]]))
             np.testing.assert_allclose(hidden[0, -1], expected, atol=2e-3)
+
+
+class TestNumberbatchModel(TempHubMixin, unittest.TestCase):
+    def test_convert_from_source(self):
+        def line(uri, value):
+            return f"{uri} " + " ".join([str(value)] * 300) + "\n"
+
+        source = "5 300\n" + line("/c/en/dog", 0.5) + line("/c/en/hot_dog", 1) \
+            + line("/c/fr/chien", 1) + line("/c/sl/pes", 0.25) \
+            + line("/c/sl/mačka", 0.75)
+        response = Mock(raw=io.BytesIO(gzip.compress(source.encode("utf-8"))))
+        with patch.object(lm.requests, "get") as get:
+            get.return_value.__enter__.return_value = response
+            lm.NumberbatchModel.convert_from_source(["en", "sl"])
+
+        self.assertFalse(lm.NumberbatchModel("fr").is_cached())
+        english, slovenian = map(lm.NumberbatchModel, ("en", "sl"))
+        self.assertEqual("numberbatch-sl", slovenian.name)
+        dog, phrase = english.embed([["Dog"], ["hot_dog"]])
+        np.testing.assert_equal(dog, [0.5] * 300)
+        self.assertIsNone(phrase)
+        np.testing.assert_equal(
+            slovenian.embed([["pes", "mačka"]])[0], [0.5] * 300
+        )
+
+    def test_languages(self):
+        self.assertEqual("numberbatch-ms", lm.NumberbatchModel("id").name)
+        self.assertEqual("numberbatch-no", lm.NumberbatchModel("nn").name)
+        self.assertEqual("fasttext-nn", lm.FastTextModel("nn").name)
+        self.assertRaises(ValueError, TextEmbedder("numberbatch", "bn").model)
+        TextEmbedder("fasttext", "bn").model()
 
 
 class TestFastTextModel(TempHubMixin, unittest.TestCase):

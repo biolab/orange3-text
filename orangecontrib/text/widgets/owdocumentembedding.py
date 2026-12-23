@@ -31,6 +31,7 @@ from orangecontrib.text.vectorization.text_embedder import (
     MODELS,
     TextEmbedder,
     max_tokens,
+    uses_word_vectors,
 )
 from orangecontrib.text.widgets.utils.owbasevectorizer import (
     OWBaseVectorizer,
@@ -106,6 +107,8 @@ class OWDocumentEmbedding(OWBaseVectorizer):
     aggregator: str = Setting(default="Mean")
     #: Instructions chosen for embedders, if different from the default
     instructions: Dict[str, str] = Setting({}, schema_only=True)
+    #: The last instructions written by the user, offered as Custom
+    custom_instructions: Dict[str, str] = Setting({}, schema_only=True)
 
     CUSTOM = "Custom"
 
@@ -229,7 +232,7 @@ class OWDocumentEmbedding(OWBaseVectorizer):
         self.instruction_label = QLabel("Instruction:")
         language_label = QLabel("Language:")
         aggregator_label = QLabel("Aggregator:")
-        self.fasttext_controls = (
+        self.word_vector_controls = (
             language_label, self.language_cb, aggregator_label, self.aggregator_cb
         )
         grid = QGridLayout()
@@ -273,10 +276,12 @@ class OWDocumentEmbedding(OWBaseVectorizer):
         self._update_embedder_controls()
 
     def _update_embedder_controls(self):
-        is_fasttext = self.embedder == "fasttext"
-        for control in self.fasttext_controls:
-            control.setEnabled(is_fasttext)
-            control.setToolTip("" if is_fasttext else "Used only by fastText")
+        words = uses_word_vectors(self.embedder)
+        for control in self.word_vector_controls:
+            control.setEnabled(words)
+            control.setToolTip(
+                "" if words else "Used only by fastText and Numberbatch"
+            )
 
         model = MODELS[self.embedder]["model"]
         instructions = getattr(model, "Instructions", {})
@@ -330,6 +335,11 @@ class OWDocumentEmbedding(OWBaseVectorizer):
         if text and text != default:
             instructions[self.embedder] = text
         self.instructions = instructions
+        if text and text not in \
+                MODELS[self.embedder]["model"].Instructions.values():
+            self.custom_instructions = {
+                **self.custom_instructions, self.embedder: text
+            }
         self._show_instruction()
         if self._instruction() != old:
             self.on_change()
@@ -338,7 +348,10 @@ class OWDocumentEmbedding(OWBaseVectorizer):
         texts = list(MODELS[self.embedder]["model"].Instructions.values())
         if index < len(texts):
             self._set_instruction(texts[index])
-        else:  # custom: let the user edit the current text
+        else:  # custom: let the user edit their last or the current text
+            text = self.custom_instructions.get(self.embedder)
+            if text:
+                self._set_instruction(text)
             self.instruction_edit.setFocus()
             self.instruction_edit.selectAll()
 

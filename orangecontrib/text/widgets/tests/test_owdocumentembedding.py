@@ -14,6 +14,7 @@ from orangecontrib.text.vectorization.text_embedder import (
     FASTTEXT_LANGUAGES,
     MODELS,
     TextEmbedder,
+    uses_word_vectors,
 )
 from orangecontrib.text.widgets.owdocumentembedding import (
     DOWNLOADED_COLUMN,
@@ -37,7 +38,7 @@ class FakeModel:
         callback = args[-1] if args else None
         if callback:
             callback(1)
-        if self.embedder == "fasttext":
+        if uses_word_vectors(self.embedder):
             return [None if not tokens else np.ones(300) for tokens in documents]
         dims = MODELS[self.embedder]["dims"]
         embs = np.ones((len(documents), dims)) / np.sqrt(dims)
@@ -146,7 +147,8 @@ class TestOWDocumentEmbedding(WidgetTest):
         combo, edit = w.instruction_cb, w.instruction_edit
         for key, n_items, choice, custom in (
             ("harrier", 5, True, True), ("qwen3", 5, True, True),
-            ("nomic", 2, True, False), ("e5-small", 1, False, False),
+            ("nomic", 2, True, False), ("embeddinggemma", 4, True, False),
+            ("numberbatch", 0, False, False), ("e5-small", 1, False, False),
             ("bge-m3", 0, False, False), ("fasttext", 0, False, False),
         ):
             with self.subTest(key):
@@ -189,12 +191,44 @@ class TestOWDocumentEmbedding(WidgetTest):
         self.assertEqual("", w.vectorizer.method.instruction)
         self.assertEqual({}, w.instructions)
 
-        # choosing Custom or leaving the editor does not recompute embeddings
+        # without a previous custom instruction, choosing Custom or leaving the
+        # editor does not recompute embeddings
+        w.custom_instructions = {}
         with patch.object(w, "on_change") as on_change:
             self._choose_instruction(w.CUSTOM)
             w.instruction_edit.editingFinished.emit()
             on_change.assert_not_called()
         self.assertEqual("None", w.instruction_cb.currentText())
+
+    def test_custom_instruction_is_remembered(self):
+        w = self.widget
+        self._type_instruction("Find similar jokes")
+        self._choose_instruction("Topic")
+        self.select_embedder("qwen3")
+        self._choose_instruction(w.CUSTOM)
+        self.assertEqual("", w.instruction_edit.text())  # not from Harrier
+
+        self.select_embedder("harrier")
+        self.assertEqual("Topic", w.instruction_cb.currentText())
+        self._choose_instruction(w.CUSTOM)
+        self.assertEqual("Find similar jokes", w.instruction_edit.text())
+        self.assertEqual("Find similar jokes", w.init_method().instruction)
+
+        self._choose_instruction("None")
+        settings = w.settingsHandler.pack_data(w)
+        widget = self.create_widget(OWDocumentEmbedding, stored_settings=settings)
+        self.assertEqual("", widget.init_method().instruction)
+        simulate.combobox_activate_item(widget.instruction_cb, w.CUSTOM)
+        self.assertEqual("Find similar jokes", widget.init_method().instruction)
+
+    def test_word_vectors(self):
+        self.send_signal("Corpus", self.corpus)
+        for key in ("fasttext", "numberbatch"):
+            self.select_embedder(key)
+            self.assertTrue(self.widget.language_cb.isEnabled())
+            self.assertTrue(self.widget.aggregator_cb.isEnabled())
+            self.wait_until_finished()
+            self.assertIsNotNone(self.get_output(self.widget.Outputs.corpus))
 
     def test_instructions_of_embedders(self):
         """Each embedder has its own instruction; they are saved"""

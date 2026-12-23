@@ -11,7 +11,7 @@ Embeds documents from input corpus into vector space.
 
 - Corpus: Corpus with new features appended.
 
-- Skipped documents: Documents that could not be embedded (fastText only: documents without any known word).
+- Skipped documents: Documents that could not be embedded (fastText and Numberbatch only: documents without any known word).
 
 **Document Embedding** computes a vector (embedding) for each document with a pretrained model. All models run locally on your computer: a model is downloaded on its first use and stored for later use, so the internet connection is needed only for the first use of each model.
 
@@ -20,7 +20,7 @@ Embeds documents from input corpus into vector space.
 1. Embedders. The table lists the available models with the year of their publication, size (number of parameters), the number of dimensions of embeddings, and the number of tokens to which documents are truncated. A check mark denotes models that are already downloaded. Hover over a model for a description of its intended use.
 2. Settings of particular embedders; those that the selected embedder does not use are disabled.
     - *Instruction* tells the model what kind of similarity matters (see [below](#instructions)).
-    - For fastText, select the *Language* of the model and the *Aggregator*, the operation that aggregates word embeddings into a single document vector.
+    - For fastText and Numberbatch, select the *Language* of the model and the *Aggregator*, the operation that aggregates word embeddings into a single document vector.
 3. If *Hide embedding attributes* is checked, embeddings are not shown in, for instance, **Data Table**.
 4. If *Commit Automatically* is checked, changes in parameters are sent automatically. Alternatively press *Commit*.
 5. Cancel current execution.
@@ -36,13 +36,17 @@ Embedders
 | [Nomic Embed v1.5](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5) | Long English documents. |
 | [BGE-M3](https://huggingface.co/BAAI/bge-m3) | Established multilingual embedder. |
 | [Qwen3 0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) | High-accuracy multilingual embedder; the slowest. |
+| [EmbeddingGemma](https://huggingface.co/google/embeddinggemma-300m) | General-purpose multilingual embedder from Google (over 100 languages). Its use is subject to the [Gemma Terms of Use](https://ai.google.dev/gemma/terms). |
 | [SPECTER2](https://huggingface.co/allenai/specter2) | Scientific publications: titles and abstracts (English). |
 | [Multilingual SBERT](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2) | Multilingual sentence embedder; the model formerly computed on a server. |
 | [fastText](https://fasttext.cc/docs/en/crawl-vectors.html) | Aggregated word vectors of preprocessed tokens. |
+| [Numberbatch](https://github.com/commonsense/conceptnet-numberbatch) | Aggregated word vectors that include knowledge from ConceptNet; good for finding related words. |
 
-All embedders except fastText embed the document text, which is truncated to the number of tokens given in the table; the widget shows a warning with the number of truncated documents. Embeddings are normalized to unit length.
+All embedders except fastText and Numberbatch embed the document text, which is truncated to the number of tokens given in the table; the widget shows a warning with the number of truncated documents. Embeddings are normalized to unit length.
 
 **fastText** embeds n-grams (tokens), usually produced by the [Preprocess Text](preprocesstext.md) widget. One can see tokens in the [Corpus Viewer](corpusviewer.md) widget by selecting *Show tokens and tags* or in [Word Cloud](wordcloud.md). Each token is embedded with Common Crawl word vectors (E. Grave et al., 2018) and the aggregator combines the vectors into a document vector. The widget uses the 200,000 most frequent words of each language; other tokens are ignored, so fastText will give the best results if the corpus is preprocessed so that n-grams are words.
+
+**Numberbatch** (R. Speer et al., 2017) works in the same way, but its word vectors combine word co-occurrence with ConceptNet, a graph of general knowledge. Only single words are included. It does not support Bengali, Nepali and Tajik. Numberbatch was developed by Luminoso Technologies, Inc., and is available under the [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) license.
 
 Instructions
 ------------
@@ -58,6 +62,7 @@ The instruction affects which documents are similar. It may help when grouping d
 | --- | --- |
 | Harrier, Qwen3 | None (default) or any. Choose *Similar meaning*, *Topic* or *Associated words*, or write your own, preferably in English. |
 | Nomic Embed | *Clustering* or *Classification*. |
+| EmbeddingGemma | *Document* (default), *Similar meaning*, *Clustering* or *Classification*. |
 | E5 Small | Always uses *query*, which its authors recommend for comparing texts. |
 | Others | None; they were trained without instructions. |
 
@@ -85,3 +90,5 @@ References
 ----------
 
 E. Grave, P. Bojanowski, P. Gupta, A. Joulin, T. Mikolov. "Learning Word Vectors for 157 Languages." *Proceedings of the International Conference on Language Resources and Evaluation*, 2018.
+
+R. Speer, J. Chin, C. Havasi. "ConceptNet 5.5: An Open Multilingual Graph of General Knowledge." *Proceedings of AAAI*, 2017.

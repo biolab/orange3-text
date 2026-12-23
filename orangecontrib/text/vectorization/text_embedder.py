@@ -69,6 +69,15 @@ MODELS = {
         "year": 2025, "size": "596 M", "dims": 1024, "download": 1208,
         "model": lm.Qwen3,
     },
+    "embeddinggemma": {
+        "use": "General purpose, multilingual; slower",
+        "name": "EmbeddingGemma",
+        "description": "General-purpose multilingual embedder from Google "
+                       "(over 100 languages); subject to the Gemma Terms of "
+                       "Use, ai.google.dev/gemma/terms.",
+        "year": 2025, "size": "303 M", "dims": 768, "download": 640,
+        "model": lm.EmbeddingGemma,
+    },
     "specter2": {
         "use": "Scientific titles and abstracts",
         "name": "SPECTER2",
@@ -93,8 +102,21 @@ MODELS = {
         "year": 2018, "size": "60 M", "dims": 300, "download": 122,
         "model": lm.FastTextModel,
     },
+    "numberbatch": {
+        "use": "Related words and concepts",
+        "name": "Numberbatch",
+        "description": "Aggregated word vectors that include knowledge from "
+                       "ConceptNet; good for finding related words.",
+        "year": 2019, "size": "109 M", "dims": 300, "download": 221,
+        "model": lm.NumberbatchModel,
+    },
 }
 DEFAULT_EMBEDDER = "harrier"
+
+
+def uses_word_vectors(embedder: str) -> bool:
+    """Does the embedder aggregate vectors of tokens in a chosen language?"""
+    return issubclass(MODELS[embedder]["model"], lm.WordVectors)
 
 
 def max_tokens(embedder: str) -> Optional[int]:
@@ -114,7 +136,8 @@ class SharedEmbedding:
     Args:
         embedder: embedder with a fixed language
         text_features: text features of the original corpus
-        preprocessor: preprocessor of the original corpus; used by fastText
+        preprocessor: preprocessor of the original corpus; used by embedders
+            with word vectors
     """
 
     def __init__(self, embedder: TextEmbedder, text_features: Sequence[Variable],
@@ -187,8 +210,8 @@ class TextEmbedder(BaseVectorizer):
 
     Transformer models embed document texts, truncated to the model's
     `MaxTokens` (see `n_truncated` after the transformation), and return
-    L2-normalized embeddings. fastText aggregates word vectors of the corpus's
-    tokens (`corpus.ngrams`) for the given language (default: corpus language).
+    L2-normalized embeddings. fastText and Numberbatch aggregate vectors of the
+    corpus's tokens (`corpus.ngrams`) for the given language (default: corpus language).
 
     Some transformer models accept an instruction, which defines the kind of
     similarity (see `Instructions` of the model; default: the first of them).
@@ -207,28 +230,31 @@ class TextEmbedder(BaseVectorizer):
         self.embedder = embedder
         self.language = language
         self.aggregator = aggregator
-        if not self.is_fasttext:
+        if not self.uses_word_vectors:
             model = MODELS[embedder]["model"]
             self.instruction = instruction or model.default_instruction()
         self.n_truncated = 0
 
     @property
-    def is_fasttext(self) -> bool:
-        return self.embedder == "fasttext"
+    def uses_word_vectors(self) -> bool:
+        return uses_word_vectors(self.embedder)
 
     def model(self, language: Optional[str] = None) -> lm.LocalModel:
-        if self.is_fasttext:
+        if self.uses_word_vectors:
             language = self.language or language
-            if language not in FASTTEXT_LANGUAGES:
+            model = MODELS[self.embedder]["model"]
+            if language not in FASTTEXT_LANGUAGES \
+                    or language in model.MissingLanguages:
                 raise ValueError(
-                    "fastText embedding does not support the corpus language."
+                    f"{MODELS[self.embedder]['name']} does not support the "
+                    "chosen language."
                 )
-            return lm.FastTextModel(language)
+            return model(language)
         return MODELS[self.embedder]["model"](self.instruction)
 
     def _space(self) -> Tuple:
         """Settings that define the embedding space"""
-        if self.is_fasttext:
+        if self.uses_word_vectors:
             return self.embedder, self.language, self.aggregator
         return self.embedder, self.instruction
 
@@ -251,7 +277,7 @@ class TextEmbedder(BaseVectorizer):
         model = self.model(corpus.language)
         if not model.is_cached():
             model.download()
-        if self.is_fasttext:
+        if self.uses_word_vectors:
             return model.embed(list(corpus.ngrams), self.aggregator, callback), 0
         embeddings, truncated = model.embed(corpus.documents, callback)
         return embeddings, int(truncated.sum())
@@ -275,7 +301,7 @@ class TextEmbedder(BaseVectorizer):
                     self.aggregator, self.instruction
                 ),
                 corpus.text_features,
-                corpus.used_preprocessor if self.is_fasttext else None,
+                corpus.used_preprocessor if self.uses_word_vectors else None,
             )
             new_corpus = corpus[~skipped].extend_attributes(
                 embedded.astype(float),
@@ -299,7 +325,7 @@ class TextEmbedder(BaseVectorizer):
 
     def report(self) -> Tuple[Tuple[str, str], ...]:
         items = (("Embedder", MODELS[self.embedder]["name"]),)
-        if self.is_fasttext:
+        if self.uses_word_vectors:
             from orangecontrib.text.language import ISO2LANG
 
             items += (
