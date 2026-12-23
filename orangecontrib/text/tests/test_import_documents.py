@@ -191,6 +191,26 @@ class TestImportDocuments(unittest.TestCase):
         columns = ["name", "path", "content"]
         self.assertEqual([v.name for v in corpus.domain.metas], columns)
 
+    def test_missing_metadata(self):
+        path = os.path.join(os.path.dirname(__file__),
+                            "../widgets/tests/data/conllu")
+        importer = ImportDocuments(path)
+        importer.run()
+        corpus = importer._create_corpus()
+        ids = corpus.get_column("utterance")
+        # no metadata for the last document
+        importer._meta_data = pd.DataFrame({
+            "ID": ids[:-1],
+            "number": np.arange(len(ids) - 1) + 0.5,
+            "text": [f"some text {i}" for i in range(len(ids) - 1)],
+        })
+        corpus = importer._add_metadata(corpus)
+        number = corpus.get_column("number")
+        np.testing.assert_array_equal(number[:-1], np.arange(len(ids) - 1) + 0.5)
+        self.assertTrue(np.isnan(number[-1]))
+        text = corpus.domain["text"]
+        self.assertEqual("some text 0", str(corpus[0][text]))
+
     @patch(SF_LIST, side_effect=[TEXTS_FILES[:-1]] * 6)
     @patch(PATCH_METHOD, side_effect=TEXTS_RESPONSES + TEXTS_YAML_RESPONSES)
     def test_run_url(self, post_mock, sf_mock):
