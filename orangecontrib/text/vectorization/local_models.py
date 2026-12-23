@@ -1,36 +1,36 @@
 """
 Local text embedding models.
 
-Transformer models are converted from Hugging Face to ONNX models with float16
-weights (`TransformerModel.convert_from_hf`); fastText models are reduced to the
-most frequent words of Common Crawl vectors (`FastTextModel.convert_from_source`).
-Like Image Analytics' embedders, converted models are downloaded from a Hugging
-Face repository (`HF_REPO_ID`) on first use and stored in Orange's data
-directory. Inference runs in a subprocess (see `onnx_worker.py`).
-
-The module avoids top-level imports of Orange so that models can be converted
-in an environment without Orange (load the file with importlib).
+Weights of transformer models are converted from Hugging Face to float16 NumPy
+archives (`TransformerModel.convert_from_hf`); fastText models are reduced to
+the most frequent words of Common Crawl vectors
+(`FastTextModel.convert_from_source`). Like Image Analytics' embedders,
+converted models are downloaded from a Hugging Face repository (`HF_REPO_ID`)
+on first use and stored in Orange's data directory. Transformers are computed
+with NumPy (see `numpy_transformers.py`).
 """
 from __future__ import annotations
 
 import gzip
 import hashlib
 import io
-import multiprocessing
 import os
-import runpy
 import shutil
 import tempfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
-from typing import Callable, ClassVar, Sequence
+from itertools import groupby
+from typing import Callable, ClassVar, Iterator, Sequence
 
 import filelock
 import numpy as np
 import requests
+from threadpoolctl import threadpool_limits
+
+from orangecontrib.text.vectorization import numpy_transformers as nt
 
 HF_REPO_ID = "orange-data-mining/text-embedders"
 HF_URL = "https://huggingface.co/{repo}/resolve/main/{filename}"
-WORKER_PATH = os.path.join(os.path.dirname(__file__), "onnx_worker.py")
 
 ProgressCallback = Callable[[int, int], None]
 
@@ -130,113 +130,19 @@ class LocalModel:
             )
 
 
-class ORTSession:
-    """
-    ONNX Runtime session running in a subprocess.
-
-    The subprocess executes `onnx_worker.py` by path, so it does not import
-    Orange or PyQt; see onnx_worker.py for the reason.
-    """
-
-    def __init__(self, model_path: str):
-        self.model_path = model_path
-        self._conn = None
-        self._process = None
-
-    def __enter__(self):
-        context = multiprocessing.get_context("spawn")
-        self._conn, child_conn = context.Pipe()
-        self._process = context.Process(
-            target=runpy.run_path,
-            args=(WORKER_PATH,),
-            kwargs={
-                "init_globals": {"conn": child_conn, "model_path": self.model_path},
-                "run_name": "__orange_text_onnx_worker__",
-            },
-            name="orange-text-onnx",
-            daemon=True,
-        )
-        self._process.start()
-        child_conn.close()
-        try:
-            self._receive()
-        except BaseException:
-            self._stop(wait=False)
-            raise
-        return self
-
-    def __exit__(self, exc_type, exc_value, traceback):
-        self._stop(wait=exc_type is None)
-
-    def run(self, inputs: dict[str, np.ndarray]) -> np.ndarray:
-        self._conn.send(inputs)
-        return self._receive()
-
-    def _receive(self):
-        try:
-            status, value = self._conn.recv()
-        except EOFError:
-            raise RuntimeError("Embedding process ended unexpectedly.") from None
-        if status == "error":
-            raise RuntimeError(value)
-        return value
-
-    def _stop(self, wait: bool):
-        if self._process is None:
-            return
-        if wait:
-            try:
-                self._conn.send(None)
-            except OSError:
-                pass
-            self._process.join(timeout=5)
-        if self._process.is_alive():
-            self._process.terminate()
-            self._process.join()
-        self._conn.close()
-        self._process = self._conn = None
-
-
-def _float16_weights(model):
-    """
-    Store float32 weights of an ONNX model as float16 and cast them back to
-    float32 in the graph. This halves the file size while computation stays
-    in float32 (float16 computation overflows in some models, e.g. Gemma).
-    """
-    from onnx import TensorProto, helper, numpy_helper
-
-    initializers, casts = [], []
-    for init in model.graph.initializer:
-        if init.data_type == TensorProto.FLOAT and np.prod(init.dims) >= 1024:
-            weights = numpy_helper.to_array(init).astype(np.float16)
-            initializers.append(numpy_helper.from_array(weights, init.name + "_f16"))
-            casts.append(
-                helper.make_node(
-                    "Cast", [init.name + "_f16"], [init.name], to=TensorProto.FLOAT
-                )
-            )
-        else:
-            initializers.append(init)
-    del model.graph.initializer[:]
-    model.graph.initializer.extend(initializers)
-    nodes = list(model.graph.node)
-    del model.graph.node[:]
-    model.graph.node.extend(casts + nodes)
-    return model
-
-
 class TransformerModel(LocalModel):
     """
-    A transformer (sentence embedding) model, exported to ONNX together with
-    the pooling of token embeddings. Inputs are `input_ids` and
-    `attention_mask` (right-padded); the output is the document embedding,
-    which `embed` L2-normalizes.
+    A transformer (sentence embedding) model. A document embedding is a pooled
+    and L2-normalized embedding of its tokens.
     """
 
     #: Hugging Face model id of the original model
     HFSource: ClassVar[str]
-    #: Hugging Face model id of the tokenizer (default: `HFSource`)
-    TokenizerSource: ClassVar[str | None] = None
+    #: File with weights in `HFSource`
+    WeightsFile: ClassVar[str] = "model.safetensors"
+    #: Network class and its arguments
+    Network: ClassVar[type[nt.Network]]
+    NetworkArgs: ClassVar[dict]
     #: Pooling of token embeddings: "mean", "cls" or "last"
     Pooling: ClassVar[str]
     #: Prompt prepended to each document; chosen for symmetric tasks
@@ -246,19 +152,19 @@ class TransformerModel(LocalModel):
     #: for long-context models it is below the model's limit to bound time
     #: and memory on CPU
     MaxTokens: ClassVar[int]
-    TrustRemoteCode: ClassVar[bool] = False
 
-    #: Batches are limited by the number of (padded) tokens and documents
-    BatchTokens = 8192
+    #: Batches are limited by the number of tokens and documents
+    BatchTokens = 2048
     BatchSize = 32
+    #: Maximal number of batches computed in parallel
+    MaxThreads = 8
 
     def __init__(self):
         self._tokenizer = None
-        self._session: ORTSession | None = None
 
     @property
     def model_filename(self) -> str:
-        return f"{self.name}-f16.onnx"
+        return f"{self.name}-f16.npz"
 
     @property
     def tokenizer_filename(self) -> str:
@@ -268,14 +174,9 @@ class TransformerModel(LocalModel):
     def files(self) -> list[str]:
         return [self.model_filename, self.tokenizer_filename]
 
-    def __enter__(self):
-        self._session = ORTSession(cached_path(self.model_filename)).__enter__()
-        return self
-
-    def __exit__(self, *exc_info):
-        session, self._session = self._session, None
-        if session is not None:
-            session.__exit__(*exc_info)
+    def _load_network(self) -> nt.Network:
+        with np.load(cached_path(self.model_filename)) as weights:
+            return self.Network(weights, **self.NetworkArgs)
 
     @property
     def tokenizer(self):
@@ -315,17 +216,13 @@ class TransformerModel(LocalModel):
         embeddings = [cache.get_cached_result_or_none(k) for k in keys]
         todo = [i for i, e in enumerate(embeddings) if e is None]
         todo.sort(key=lambda i: len(encodings[i].ids), reverse=True)
-        total = sum(len(encodings[i].ids) for i in todo)
-        done = 0
         callback(0)
         if todo:
-            with self:
-                for batch in self._batches(todo, encodings):
-                    for i, emb in zip(batch, self._embed_batch(batch, encodings)):
-                        embeddings[i] = emb
-                        cache.add(keys[i], emb)
-                    done += sum(len(encodings[i].ids) for i in batch)
-                    callback(done / total)
+            batches = self._batches(todo, encodings)
+            for batch, embs in self._embed_batches(batches, encodings, callback):
+                for i, emb in zip(batch, embs):
+                    embeddings[i] = emb
+                    cache.add(keys[i], emb)
             cache.persist_cache()
         callback(1)
         if not embeddings:
@@ -333,112 +230,84 @@ class TransformerModel(LocalModel):
         return np.vstack(embeddings), truncated
 
     def _batches(self, indices: list[int], encodings) -> list[list[int]]:
-        """Split indices, sorted by decreasing length, into batches."""
-        batches, batch = [], []
-        for i in indices:
-            if batch and (
-                len(batch) == self.BatchSize
-                # first in batch is the longest
-                or (len(batch) + 1) * len(encodings[batch[0]].ids) > self.BatchTokens
-            ):
-                batches.append(batch)
-                batch = []
-            batch.append(i)
-        if batch:
-            batches.append(batch)
+        """
+        Split indices, sorted by length, into batches of documents with the
+        same length.
+        """
+        batches = []
+        for length, group in groupby(indices, key=lambda i: len(encodings[i].ids)):
+            group = list(group)
+            size = max(1, min(self.BatchSize, self.BatchTokens // max(length, 1)))
+            batches += [group[i : i + size] for i in range(0, len(group), size)]
         return batches
 
-    def _embed_batch(self, batch: list[int], encodings) -> np.ndarray:
-        length = max(len(encodings[i].ids) for i in batch)
-        input_ids = np.zeros((len(batch), length), dtype=np.int64)
-        attention_mask = np.zeros((len(batch), length), dtype=np.int64)
-        for row, i in enumerate(batch):
-            ids = encodings[i].ids
-            input_ids[row, : len(ids)] = ids
-            attention_mask[row, : len(ids)] = 1
-        embeddings = self._session.run(
-            {"input_ids": input_ids, "attention_mask": attention_mask}
-        ).astype(np.float32)
+    def _embed_batches(
+        self, batches: list[list[int]], encodings, callback: Callable[[float], None]
+    ) -> Iterator[tuple[list[int], np.ndarray]]:
+        """Compute batches in parallel; yield them as they are completed."""
+        network = self._load_network()
+
+        def embed(batch):
+            return self._embed_batch(network, [encodings[i].ids for i in batch])
+
+        total = sum(len(encodings[i].ids) for batch in batches for i in batch)
+        done = 0
+        cpus = os.cpu_count() or 1
+        threads = min(self.MaxThreads, cpus, len(batches))
+        # Threads running in parallel must not compete with threads of BLAS
+        with threadpool_limits(max(1, cpus // threads), user_api="blas"), \
+                ThreadPoolExecutor(threads) as executor:
+            futures = {executor.submit(embed, batch): batch for batch in batches}
+            try:
+                for future in as_completed(futures):
+                    batch = futures[future]
+                    yield batch, future.result()
+                    done += sum(len(encodings[i].ids) for i in batch)
+                    callback(done / max(total, 1))  # raises an exception to cancel
+            finally:
+                executor.shutdown(wait=True, cancel_futures=True)
+
+    def _embed_batch(self, network: nt.Network, ids: list[list[int]]) -> np.ndarray:
+        hidden = network(np.array(ids))
+        if self.Pooling == "cls":
+            embeddings = hidden[:, 0]
+        elif self.Pooling == "last":
+            embeddings = hidden[:, -1]
+        else:
+            embeddings = hidden.mean(axis=1)
         norms = np.linalg.norm(embeddings, axis=1, keepdims=True)
         return embeddings / np.maximum(norms, 1e-12)
 
-    # Conversion; requires torch, transformers, onnx and onnxscript
+    # Conversion; requires torch, safetensors and huggingface_hub
 
-    @classmethod
-    def _load_torch_model(cls):
+    @staticmethod
+    def _hf_weights(repo: str, filename: str) -> dict:
+        """Load weights from a file in the Hugging Face Hub."""
         import torch
-        from transformers import AutoModel
+        from huggingface_hub import hf_hub_download
+        from safetensors.torch import load_file
 
-        return AutoModel.from_pretrained(
-            cls.HFSource, dtype=torch.float32, trust_remote_code=cls.TrustRemoteCode
-        )
+        path = hf_hub_download(repo, filename)
+        if filename.endswith(".safetensors"):
+            return load_file(path)
+        return torch.load(path, map_location="cpu", weights_only=True)
 
     @classmethod
-    def _export_kwargs(cls) -> dict:
-        return {"dynamo": True}
+    def _source_weights(cls) -> dict:
+        return cls._hf_weights(cls.HFSource, cls.WeightsFile)
 
     def convert_from_hf(self):
         """Convert the model from the Hugging Face Hub to the local cache."""
-        import onnx
-        import torch
         from huggingface_hub import hf_hub_download
 
-        pooling = self.Pooling
-
-        class Pooled(torch.nn.Module):
-            def __init__(self, model):
-                super().__init__()
-                self.model = model
-
-            def forward(self, input_ids, attention_mask):
-                hidden = self.model(
-                    input_ids=input_ids, attention_mask=attention_mask
-                ).last_hidden_state
-                if pooling == "cls":
-                    return hidden[:, 0]
-                if pooling == "last":  # inputs are right-padded
-                    last = attention_mask.sum(dim=1) - 1
-                    return hidden[torch.arange(hidden.shape[0]), last]
-                mask = attention_mask.unsqueeze(-1).to(hidden.dtype)
-                return (hidden * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1e-9)
-
-        model = Pooled(self._load_torch_model().eval())
-        input_ids = torch.randint(5, 1000, (2, 16))
-        attention_mask = torch.ones_like(input_ids)
-        attention_mask[1, 10:] = 0
-        export_kwargs = self._export_kwargs()
-        if export_kwargs["dynamo"]:
-            batch, seq = torch.export.Dim("batch"), torch.export.Dim("seq")
-            shapes = {"dynamic_shapes": {
-                "input_ids": {0: batch, 1: seq},
-                "attention_mask": {0: batch, 1: seq},
-            }, "external_data": True}
-        else:
-            shapes = {"dynamic_axes": {
-                "input_ids": {0: "batch", 1: "seq"},
-                "attention_mask": {0: "batch", 1: "seq"},
-                "sentence_embedding": {0: "batch"},
-            }}
-        with tempfile.TemporaryDirectory() as tmp, torch.no_grad():
-            tmp_path = os.path.join(tmp, "model.onnx")
-            torch.onnx.export(
-                model,
-                (input_ids, attention_mask),
-                tmp_path,
-                input_names=["input_ids", "attention_mask"],
-                output_names=["sentence_embedding"],
-                **export_kwargs,
-                **shapes,
-            )
-            onnx_model = _float16_weights(
-                onnx.load(tmp_path, load_external_data=True)
-            )
-        path = cached_path(self.model_filename)
-        with atomic_update(path) as f:
-            f.write(onnx_model.SerializeToString())
-        tokenizer = hf_hub_download(
-            self.TokenizerSource or self.HFSource, "tokenizer.json"
-        )
+        weights = {
+            name: weight.float().numpy().astype(np.float16)
+            for name, weight in self._source_weights().items()
+            if not name.startswith("pooler.") and not name.endswith("position_ids")
+        }
+        with atomic_update(cached_path(self.model_filename)) as f:
+            np.savez(f, **weights)
+        tokenizer = hf_hub_download(self.HFSource, "tokenizer.json")
         with atomic_update(cached_path(self.tokenizer_filename)) as f, \
                 open(tokenizer, "rb") as src:
             shutil.copyfileobj(src, f)
@@ -447,6 +316,8 @@ class TransformerModel(LocalModel):
 class Harrier(TransformerModel):
     name = "harrier-oss-v1-270m"
     HFSource = "microsoft/harrier-oss-v1-270m"
+    Network = nt.Gemma3
+    NetworkArgs = {"heads": 4, "kv_heads": 1}
     Pooling = "last"
     Prompt = "Instruct: Retrieve semantically similar text\nQuery: "
     MaxTokens = 2048
@@ -455,6 +326,8 @@ class Harrier(TransformerModel):
 class MiniLM(TransformerModel):
     name = "all-MiniLM-L6-v2"
     HFSource = "sentence-transformers/all-MiniLM-L6-v2"
+    Network = nt.Bert
+    NetworkArgs = {"heads": 12}
     Pooling = "mean"
     MaxTokens = 256
 
@@ -462,6 +335,8 @@ class MiniLM(TransformerModel):
 class E5Small(TransformerModel):
     name = "multilingual-e5-small"
     HFSource = "intfloat/multilingual-e5-small"
+    Network = nt.Bert
+    NetworkArgs = {"heads": 12}
     Pooling = "mean"
     Prompt = "query: "  # recommended for symmetric tasks
     MaxTokens = 512
@@ -470,59 +345,62 @@ class E5Small(TransformerModel):
 class Nomic(TransformerModel):
     name = "nomic-embed-text-v1.5"
     HFSource = "nomic-ai/nomic-embed-text-v1.5"
+    Network = nt.NomicBert
+    NetworkArgs = {"heads": 12}
     Pooling = "mean"
     Prompt = "clustering: "
     MaxTokens = 4096
-    TrustRemoteCode = True
 
 
 class BGEM3(TransformerModel):
     name = "bge-m3"
     HFSource = "BAAI/bge-m3"
+    WeightsFile = "pytorch_model.bin"
+    Network = nt.Bert
+    NetworkArgs = {"heads": 16, "eps": 1e-5, "first_position": 2}
     Pooling = "cls"
     MaxTokens = 2048
-    BatchTokens = 4096
 
 
 class Qwen3(TransformerModel):
     name = "Qwen3-Embedding-0.6B"
     HFSource = "Qwen/Qwen3-Embedding-0.6B"
+    Network = nt.Qwen3
+    NetworkArgs = {"heads": 16, "kv_heads": 8}
     Pooling = "last"
     Prompt = "Instruct: Retrieve semantically similar text\nQuery:"
     MaxTokens = 2048
-    BatchTokens = 4096
 
 
 class SPECTER2(TransformerModel):
-    """
-    SPECTER2 base model with the proximity adapter. Conversion requires
-    the `adapters` package, which does not support transformers 5.
-    """
+    """SPECTER2 base model with the proximity adapter"""
     name = "specter2"
-    HFSource = "allenai/specter2"
-    TokenizerSource = "allenai/specter2_base"
+    HFSource = "allenai/specter2_base"
+    WeightsFile = "pytorch_model.bin"
+    AdapterSource = "allenai/specter2"
+    Network = nt.Bert
+    NetworkArgs = {"heads": 12}
     Pooling = "cls"
     MaxTokens = 512
 
     @classmethod
-    def _load_torch_model(cls):
-        from adapters import AutoAdapterModel
-
-        model = AutoAdapterModel.from_pretrained("allenai/specter2_base")
-        model.load_adapter(
-            "allenai/specter2", source="hf", load_as="specter2", set_active=True
-        )
-        return model
-
-    @classmethod
-    def _export_kwargs(cls) -> dict:
-        return {"dynamo": False}
+    def _source_weights(cls) -> dict:
+        weights = super()._source_weights()
+        adapter = cls._hf_weights(cls.AdapterSource, "pytorch_adapter.bin")
+        for name, weight in adapter.items():
+            # bert.encoder.layer.0.output.adapters.[PRX].adapter_down.0.weight
+            name = name.removeprefix("bert.").replace("adapter_down.0.", "adapter_down.")
+            layer, _, name = name.partition(".output.adapters.[PRX].")
+            weights[f"{layer}.{name}"] = weight
+        return weights
 
 
 class SBERT(TransformerModel):
     """The model behind the former server-side Multilingual SBERT embedder"""
     name = "paraphrase-multilingual-MiniLM-L12-v2"
     HFSource = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+    Network = nt.Bert
+    NetworkArgs = {"heads": 12}
     Pooling = "mean"
     MaxTokens = 128  # as on the server
 

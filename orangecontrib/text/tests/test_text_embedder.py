@@ -1,58 +1,58 @@
 import os
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
 from orangecontrib.text import Corpus
 from orangecontrib.text.vectorization import local_models as lm
+from orangecontrib.text.vectorization import numpy_transformers as nt
 from orangecontrib.text.vectorization.text_embedder import MODELS, TextEmbedder
 
-try:
-    import onnx
-    from onnx import TensorProto, helper
-except ImportError:
-    onnx = None
+
+class OneHotNetwork:
+    """Network whose hidden states are one-hot encoded token ids"""
+    def __call__(self, ids):
+        return np.eye(4, dtype=np.float32)[ids]
 
 
-def write_identity_model(path, dims=4):
-    """
-    ONNX model which mean-pools one-hot embeddings of the first `dims` token
-    ids: the embedding of [0, 1] is [.5, .5, 0, 0].
-    """
-    eye = np.eye(dims, dtype=np.float32)
-    graph = helper.make_graph(
-        [
-            helper.make_node("Gather", ["table", "input_ids"], ["emb"]),
-            helper.make_node("Cast", ["attention_mask"], ["maskf"],
-                             to=TensorProto.FLOAT),
-            helper.make_node("Unsqueeze", ["maskf", "axis2"], ["mask3"]),
-            helper.make_node("Mul", ["emb", "mask3"], ["masked"]),
-            helper.make_node("ReduceSum", ["masked", "axis1"], ["summed"],
-                             keepdims=0),
-            helper.make_node("ReduceSum", ["maskf", "axis1"], ["count"],
-                             keepdims=1),
-            helper.make_node("Div", ["summed", "count"], ["sentence_embedding"]),
-        ],
-        "identity",
-        [
-            helper.make_tensor_value_info("input_ids", TensorProto.INT64,
-                                          ["b", "l"]),
-            helper.make_tensor_value_info("attention_mask", TensorProto.INT64,
-                                          ["b", "l"]),
-        ],
-        [helper.make_tensor_value_info("sentence_embedding", TensorProto.FLOAT,
-                                       ["b", dims])],
-        [
-            helper.make_tensor("table", TensorProto.FLOAT, eye.shape, eye.ravel()),
-            helper.make_tensor("axis1", TensorProto.INT64, [1], [1]),
-            helper.make_tensor("axis2", TensorProto.INT64, [1], [2]),
-        ],
-    )
-    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
-    model.ir_version = 8
-    onnx.save(model, path)
+BERT_SHAPES = {
+    "embeddings.word_embeddings.weight": (20, 8),
+    "embeddings.position_embeddings.weight": (600, 8),
+    "embeddings.token_type_embeddings.weight": (2, 8),
+    "embeddings.LayerNorm.weight": (8,),
+    "embeddings.LayerNorm.bias": (8,),
+}
+for _i in range(2):
+    for _name, _out, _in in (
+        ("attention.self.query", 8, 8), ("attention.self.key", 8, 8),
+        ("attention.self.value", 8, 8), ("attention.output.dense", 8, 8),
+        ("intermediate.dense", 16, 8), ("output.dense", 8, 16),
+    ):
+        BERT_SHAPES[f"encoder.layer.{_i}.{_name}.weight"] = (_out, _in)
+        BERT_SHAPES[f"encoder.layer.{_i}.{_name}.bias"] = (_out,)
+    for _name in ("attention.output.LayerNorm", "output.LayerNorm"):
+        BERT_SHAPES[f"encoder.layer.{_i}.{_name}.weight"] = (8,)
+        BERT_SHAPES[f"encoder.layer.{_i}.{_name}.bias"] = (8,)
+
+DECODER_SHAPES = {"embed_tokens.weight": (20, 8), "norm.weight": (8,)}
+for _i in range(2):
+    for _name, _shape in (
+        ("self_attn.q_proj", (16, 8)), ("self_attn.k_proj", (8, 8)),
+        ("self_attn.v_proj", (8, 8)), ("self_attn.o_proj", (8, 16)),
+        ("self_attn.q_norm", (4,)), ("self_attn.k_norm", (4,)),
+        ("mlp.gate_proj", (16, 8)), ("mlp.up_proj", (16, 8)),
+        ("mlp.down_proj", (8, 16)), ("input_layernorm", (8,)),
+        ("post_attention_layernorm", (8,)), ("pre_feedforward_layernorm", (8,)),
+        ("post_feedforward_layernorm", (8,)),
+    ):
+        DECODER_SHAPES[f"layers.{_i}.{_name}.weight"] = _shape
+
+
+def random_weights(shapes):
+    rng = np.random.default_rng(0)
+    return {n: rng.normal(size=s).astype(np.float16) for n, s in shapes.items()}
 
 
 class Encoding:
@@ -80,34 +80,12 @@ class TestTransformerModel(TempHubMixin, unittest.TestCase):
         model = lm.MiniLM()
         model.BatchTokens = 10
         model.BatchSize = 3
-        encodings = [Encoding([0] * n) for n in (5, 4, 3, 2, 2, 1, 1, 1, 1)]
+        encodings = [Encoding([0] * n) for n in (12, 5, 4, 4, 4, 1, 1, 1, 1)]
         batches = model._batches(list(range(9)), encodings)
-        self.assertEqual([[0, 1], [2, 3, 4], [5, 6, 7], [8]], batches)
-        for batch in batches:
-            self.assertLessEqual(len(batch), model.BatchSize)
-            self.assertLessEqual(
-                len(batch) * len(encodings[batch[0]].ids), model.BatchTokens
-            )
+        self.assertEqual([[0], [1], [2, 3], [4], [5, 6, 7], [8]], batches)
 
-    @unittest.skipIf(onnx is None, "onnx is not installed")
-    def test_session(self):
-        path = os.path.join(self.hub, "model.onnx")
-        write_identity_model(path)
-        with lm.ORTSession(path) as session:
-            out = session.run({
-                "input_ids": np.array([[0, 1], [2, 0]]),
-                "attention_mask": np.array([[1, 1], [1, 0]]),
-            })
-        np.testing.assert_almost_equal(out, [[.5, .5, 0, 0], [0, 0, 1, 0]])
-
-        with self.assertRaises(RuntimeError):
-            with lm.ORTSession(os.path.join(self.hub, "missing.onnx")):
-                pass
-
-    @unittest.skipIf(onnx is None, "onnx is not installed")
     def test_embed(self):
         model = lm.MiniLM()
-        write_identity_model(lm.cached_path(model.model_filename))
         tokens = {"a": [0], "b": [1], "c": [2], "d": [3]}
 
         def tokenize(texts):
@@ -119,6 +97,7 @@ class TestTransformerModel(TempHubMixin, unittest.TestCase):
 
         texts = ["a", "a b", "c d c", "a b c d", "d"]
         with patch.object(model, "tokenize", tokenize), \
+                patch.object(model, "_load_network", OneHotNetwork), \
                 patch("Orange.misc.utils.embedder_utils.EmbedderCache") as cache:
             cache.return_value.get_cached_result_or_none.return_value = None
             embs, truncated = model.embed(texts)
@@ -129,10 +108,101 @@ class TestTransformerModel(TempHubMixin, unittest.TestCase):
         np.testing.assert_almost_equal(embs[3], [3 ** -.5] * 3 + [0])
         np.testing.assert_almost_equal(embs[4], [0, 0, 0, 1])
 
+    def test_pooling(self):
+        model = lm.MiniLM()
+        for pooling, expected in (
+            ("mean", [2 / 5 ** .5, 1 / 5 ** .5, 0, 0]),
+            ("cls", [1, 0, 0, 0]),
+            ("last", [0, 1, 0, 0]),
+        ):
+            with patch.object(lm.MiniLM, "Pooling", pooling):
+                emb = model._embed_batch(OneHotNetwork(), [[0, 0, 1]])
+            np.testing.assert_almost_equal(emb, [expected])
+
+    def test_cancel(self):
+        model = lm.MiniLM()
+        encodings = [Encoding([0] * n) for n in range(50, 0, -1)]
+        callback = Mock(side_effect=InterruptedError)
+        with patch.object(model, "_load_network", OneHotNetwork), \
+                self.assertRaises(InterruptedError):
+            list(model._embed_batches([[i] for i in range(50)], encodings, callback))
+        callback.assert_called_once()
+
+    def test_load_network(self):
+        model = lm.MiniLM()
+        weights = random_weights(BERT_SHAPES)
+        np.savez(lm.cached_path(model.model_filename), **weights)
+        with patch.object(lm.MiniLM, "NetworkArgs", {"heads": 2}):
+            network = model._load_network()
+        self.assertEqual((2, 3, 8), network(np.array([[1, 2, 3], [4, 5, 6]])).shape)
+
     def test_cache_key(self):
         model = lm.E5Small()
         self.assertNotEqual(model.cache_key("a"), lm.MiniLM().cache_key("b"))
         self.assertEqual(model.cache_key("a"), lm.E5Small().cache_key("a"))
+
+
+class TestNumpyTransformers(unittest.TestCase):
+    def test_activations(self):
+        x = np.array([-100, -3, -1, -.1, 0, .1, 1, 3, 100], dtype=np.float32)
+        gelu = [-0, -.00405, -.158655, -.0460172, 0, .0539828, .841345, 2.99595, 100]
+        silu = [-0, -.142278, -.268941, -.0475021, 0, .0524979, .731059, 2.85772, 100]
+        np.testing.assert_allclose(nt.gelu(x), gelu, atol=5e-4)
+        np.testing.assert_allclose(nt.gelu_tanh(x), gelu, atol=1e-3)
+        np.testing.assert_allclose(nt.silu(x), silu, atol=5e-4)
+
+    def test_attention(self):
+        rng = np.random.default_rng(0)
+        q, k, v = rng.normal(size=(3, 2, 3, 10, 4)).astype(np.float32)
+        for causal in (False, True):
+            scores = np.einsum("dhqi,dhki->dhqk", q, k) / 2
+            if causal:
+                scores[..., np.triu(np.ones((10, 10), bool), 1)] = -np.inf
+            scores = np.exp(scores)
+            scores /= scores.sum(axis=-1, keepdims=True)
+            expected = np.einsum("dhqk,dhki->dqhi", scores, v).reshape(20, 12)
+            for block in (3, 5, 256):  # results do not depend on blocks
+                with patch.object(nt, "ATTENTION_BLOCK", block):
+                    np.testing.assert_allclose(
+                        nt.attention(q, k, v, causal), expected, atol=1e-5
+                    )
+
+    def test_networks(self):
+        ids = np.random.default_rng(0).integers(0, 20, (3, 6))
+        bert = nt.Bert(random_weights(BERT_SHAPES), heads=2)
+        decoders = [
+            network(random_weights(DECODER_SHAPES), heads=4, kv_heads=2)
+            for network in (nt.Qwen3, nt.Gemma3)
+        ]
+        for network in [bert, *decoders]:
+            hidden = network(ids)
+            self.assertEqual((3, 6, 8), hidden.shape)
+            self.assertEqual(np.float32, hidden.dtype)
+            # documents in a batch are independent
+            np.testing.assert_allclose(network(ids[1:2])[0], hidden[1], atol=1e-4)
+            # order of tokens matters
+            self.assertFalse(np.allclose(network(ids[:, ::-1])[:, ::-1], hidden))
+        for network in decoders:  # tokens do not depend on the following ones
+            np.testing.assert_allclose(
+                network(ids[:, :4]), network(ids)[:, :4], atol=1e-4
+            )
+
+    def test_values(self):
+        """
+        Computed when embeddings of all models matched those of the original
+        implementations.
+        """
+        decoder = {"heads": 4, "kv_heads": 2}
+        for network, shapes, args, expected in (
+            (nt.Bert, BERT_SHAPES, {"heads": 2},
+             [.177, 3.241, -2.202, .271, .205, 2.369, -.881, -.468]),
+            (nt.Qwen3, DECODER_SHAPES, decoder,
+             [.123, .162, .785, .096, -.384, .045, -.026, -3.091]),
+            (nt.Gemma3, DECODER_SHAPES, decoder,
+             [1.746, -.779, -.25, -.499, -.868, -.343, -1.982, -.529]),
+        ):
+            hidden = network(random_weights(shapes), **args)(np.array([[1, 2, 3]]))
+            np.testing.assert_allclose(hidden[0, -1], expected, atol=2e-3)
 
 
 class TestFastTextModel(TempHubMixin, unittest.TestCase):
