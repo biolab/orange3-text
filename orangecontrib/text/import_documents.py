@@ -560,7 +560,8 @@ class ImportDocuments:
             df = df[~df.index.duplicated(keep='first')]
         filtered = df.reindex(path_column)
         for name, column in filtered.items():
-            data = column.astype(str).values
+            # astype(str) keeps missing values as nan in pandas 3
+            data = column.astype(object).map(str).to_numpy(dtype=object)
             val_map, vals, var_type = guess_data_type(data)
             values, variable = sanitize_variable(val_map, vals, data,
                                                  var_type, {},
