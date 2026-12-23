@@ -189,19 +189,27 @@ class TextEmbedder(BaseVectorizer):
     `MaxTokens` (see `n_truncated` after the transformation), and return
     L2-normalized embeddings. fastText aggregates word vectors of the corpus's
     tokens (`corpus.ngrams`) for the given language (default: corpus language).
+
+    Some transformer models accept an instruction, which defines the kind of
+    similarity (see `Instructions` of the model; default: the first of them).
     """
+    instruction = None
 
     def __init__(
         self,
         embedder: str = DEFAULT_EMBEDDER,
         language: Optional[str] = None,
         aggregator: str = "Mean",
+        instruction: Optional[str] = None,
     ):
         assert embedder in MODELS, f"Embedder should be one of {list(MODELS)}"
         assert aggregator in AGGREGATORS
         self.embedder = embedder
         self.language = language
         self.aggregator = aggregator
+        if not self.is_fasttext:
+            model = MODELS[embedder]["model"]
+            self.instruction = instruction or model.default_instruction()
         self.n_truncated = 0
 
     @property
@@ -216,13 +224,13 @@ class TextEmbedder(BaseVectorizer):
                     "fastText embedding does not support the corpus language."
                 )
             return lm.FastTextModel(language)
-        return MODELS[self.embedder]["model"]()
+        return MODELS[self.embedder]["model"](self.instruction)
 
     def _space(self) -> Tuple:
         """Settings that define the embedding space"""
         if self.is_fasttext:
             return self.embedder, self.language, self.aggregator
-        return (self.embedder,)
+        return self.embedder, self.instruction
 
     def __eq__(self, other):
         return type(self) is type(other) and self._space() == other._space()
@@ -263,7 +271,8 @@ class TextEmbedder(BaseVectorizer):
             embedded = np.vstack([e for e in embs if e is not None])
             shared = SharedEmbedding(
                 TextEmbedder(
-                    self.embedder, self.language or corpus.language, self.aggregator
+                    self.embedder, self.language or corpus.language,
+                    self.aggregator, self.instruction
                 ),
                 corpus.text_features,
                 corpus.used_preprocessor if self.is_fasttext else None,
@@ -298,5 +307,7 @@ class TextEmbedder(BaseVectorizer):
                 ("Aggregator", self.aggregator),
             )
         else:
+            if self.instruction:
+                items += (("Instruction", self.instruction),)
             items += (("Max. tokens", str(max_tokens(self.embedder))),)
         return items

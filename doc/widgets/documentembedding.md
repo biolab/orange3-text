@@ -18,9 +18,12 @@ Embeds documents from input corpus into vector space.
 ![](images/Document-Embedding-stamped.png)
 
 1. Embedders. The table lists the available models with the year of their publication, size (number of parameters), the number of dimensions of embeddings, and the number of tokens to which documents are truncated. A check mark denotes models that are already downloaded. Hover over a model for a description of its intended use.
-    - For fastText, select the language of the model and the aggregator, the operation that aggregates word embeddings into a single document vector.
-2. Cancel current execution.
-3. If *Apply automatically* is checked, changes in parameters are sent automatically. Alternatively press *Apply*.
+2. Settings of particular embedders; those that the selected embedder does not use are disabled.
+    - *Instruction* tells the model what kind of similarity matters (see [below](#instructions)).
+    - For fastText, select the *Language* of the model and the *Aggregator*, the operation that aggregates word embeddings into a single document vector.
+3. If *Hide embedding attributes* is checked, embeddings are not shown in, for instance, **Data Table**.
+4. If *Commit Automatically* is checked, changes in parameters are sent automatically. Alternatively press *Commit*.
+5. Cancel current execution.
 
 Embedders
 ---------
@@ -37,9 +40,28 @@ Embedders
 | [Multilingual SBERT](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2) | Multilingual sentence embedder; the model formerly computed on a server. |
 | [fastText](https://fasttext.cc/docs/en/crawl-vectors.html) | Aggregated word vectors of preprocessed tokens. |
 
-All embedders except fastText embed the document text, which is truncated to the number of tokens given in the table; the widget shows a warning with the number of truncated documents. Where a model's authors recommend a prompt (an instruction prepended to the text), the widget uses the one intended for clustering, classification and semantic similarity rather than for search. Embeddings are normalized to unit length.
+All embedders except fastText embed the document text, which is truncated to the number of tokens given in the table; the widget shows a warning with the number of truncated documents. Embeddings are normalized to unit length.
 
 **fastText** embeds n-grams (tokens), usually produced by the [Preprocess Text](preprocesstext.md) widget. One can see tokens in the [Corpus Viewer](corpusviewer.md) widget by selecting *Show tokens and tags* or in [Word Cloud](wordcloud.md). Each token is embedded with Common Crawl word vectors (E. Grave et al., 2018) and the aggregator combines the vectors into a document vector. The widget uses the 200,000 most frequent words of each language; other tokens are ignored, so fastText will give the best results if the corpus is preprocessed so that n-grams are words.
+
+Instructions
+------------
+
+Some models are trained to follow an instruction that is added before each document. With the default instruction, Harrier embeds the word *relax* as
+
+    Instruct: Retrieve semantically similar text
+    Query: relax
+
+The instruction affects which documents are similar. The default finds texts with a similar meaning. For grouping documents by their topic, or for finding things related to a word (*relax* and *sofa*), another instruction may work better.
+
+| Embedder | Instructions |
+| --- | --- |
+| Harrier, Qwen3 | Any. Choose *Similar meaning*, *Topic* or *Associated words*, or write your own, preferably in English. |
+| Nomic Embed | *Clustering* or *Classification*. |
+| E5 Small | Always uses *query*, which its authors recommend for comparing texts. |
+| Others | None; they were trained without instructions. |
+
+Embeddings computed with different instructions are not comparable. To embed new data in the same way, use **Apply Domain**, with the output of **Document Embedding** as the template data.
 
 Examples
 --------

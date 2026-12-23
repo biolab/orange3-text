@@ -99,7 +99,8 @@ class TestOWDocumentEmbedding(WidgetTest):
         self.assertEqual(MODELS["minilm"]["use"],
                          model.item(self.widget._row_of("minilm"), 6).text())
         self.assertEqual(DEFAULT_EMBEDDER, self.widget.embedder)
-        self.assertTrue(self.widget.fasttext_box.isHidden())
+        self.assertFalse(self.widget.language_cb.isEnabled())
+        self.assertFalse(self.widget.aggregator_cb.isEnabled())
 
         self.send_signal("Corpus", self.corpus)
         self.wait_until_finished()
@@ -112,13 +113,113 @@ class TestOWDocumentEmbedding(WidgetTest):
         )
 
         self.select_embedder("fasttext")
-        self.assertFalse(self.widget.fasttext_box.isHidden())
+        self.assertTrue(self.widget.language_cb.isEnabled())
+        self.assertTrue(self.widget.aggregator_cb.isEnabled())
 
         # clearing the selection keeps the selected embedder
         self.widget.embedders_view.clearSelection()
         self.assertEqual("fasttext", self.widget.embedder)
         rows = self.widget.embedders_view.selectionModel().selectedRows()
         self.assertEqual(self.widget._row_of("fasttext"), rows[0].row())
+
+    def test_constant_size(self):
+        sizes = set()
+        for key in MODELS:
+            self.select_embedder(key)
+            hint = self.widget.controlArea.sizeHint()
+            sizes.add((hint.width(), hint.height()))
+        self.assertEqual(1, len(sizes))
+
+    def _items(self):
+        combo = self.widget.instruction_cb
+        return [combo.itemText(i) for i in range(combo.count())]
+
+    def _choose_instruction(self, name):
+        simulate.combobox_activate_item(self.widget.instruction_cb, name)
+
+    def _type_instruction(self, text):
+        self.widget.instruction_edit.setText(text)
+        self.widget.instruction_edit.editingFinished.emit()
+
+    def test_instruction_controls(self):
+        w = self.widget
+        combo, edit = w.instruction_cb, w.instruction_edit
+        for key, n_items, choice, custom in (
+            ("harrier", 4, True, True), ("qwen3", 4, True, True),
+            ("nomic", 2, True, False), ("e5-small", 1, False, False),
+            ("bge-m3", 0, False, False), ("fasttext", 0, False, False),
+        ):
+            with self.subTest(key):
+                self.select_embedder(key)
+                self.assertEqual(n_items, combo.count())
+                self.assertEqual(custom, w.CUSTOM in self._items())
+                self.assertEqual(choice, combo.isEnabled())
+                self.assertEqual(custom, edit.isEnabled())
+                self.assertEqual(n_items > 0, bool(edit.text()))
+                self.assertEqual(max(0, n_items > 0) - 1, combo.currentIndex())
+
+    def test_instruction(self):
+        w = self.widget
+        self.send_signal("Corpus", self.corpus)
+        self.wait_until_finished()
+        default = "Retrieve semantically similar text"
+        self.assertEqual(default, w.vectorizer.method.instruction)
+
+        self._choose_instruction("Topic")
+        self.wait_until_finished()
+        topic = "Identify the topic or theme of the given text"
+        self.assertEqual(topic, w.instruction_edit.text())
+        self.assertEqual(topic, w.vectorizer.method.instruction)
+        self.assertIn(topic, w.instruction_edit.toolTip())
+        self.assertIsNotNone(self.get_output(w.Outputs.corpus))
+
+        self._type_instruction("Find similar jokes")
+        self.assertEqual(w.CUSTOM, w.instruction_cb.currentText())
+        self.assertEqual("Find similar jokes", w.vectorizer.method.instruction)
+
+        # typing a suggested instruction selects it
+        self._type_instruction(topic)
+        self.assertEqual("Topic", w.instruction_cb.currentText())
+
+        # default is restored if the text is removed
+        self._type_instruction("  ")
+        self.assertEqual(default, w.instruction_edit.text())
+        self.assertEqual({}, w.instructions)
+
+        # choosing Custom or leaving the editor does not recompute embeddings
+        with patch.object(w, "on_change") as on_change:
+            self._choose_instruction(w.CUSTOM)
+            w.instruction_edit.editingFinished.emit()
+            on_change.assert_not_called()
+
+    def test_instructions_of_embedders(self):
+        """Each embedder has its own instruction; they are saved"""
+        self._type_instruction("Find similar jokes")
+        self.select_embedder("nomic")
+        self.assertEqual("clustering", self.widget.instruction_edit.text())
+        self._choose_instruction("Classification")
+        self.assertEqual("classification", self.widget.init_method().instruction)
+        self.select_embedder("minilm")
+        self.assertIsNone(self.widget.init_method().instruction)
+        self.select_embedder("harrier")
+        self.assertEqual("Find similar jokes", self.widget.instruction_edit.text())
+
+        settings = self.widget.settingsHandler.pack_data(self.widget)
+        widget = self.create_widget(OWDocumentEmbedding, stored_settings=settings)
+        self.assertEqual("Find similar jokes", widget.init_method().instruction)
+        self.select_embedder("nomic", widget)
+        self.assertEqual("classification", widget.init_method().instruction)
+        # settings of a widget do not affect new widgets
+        self.assertEqual({}, self.create_widget(OWDocumentEmbedding).instructions)
+
+        widget = self.create_widget(
+            OWDocumentEmbedding,
+            stored_settings={"__version__": 4,
+                             "instructions": {"nomic": "no longer supported"}}
+        )
+        self.assertIn("nomic", widget.instructions)
+        self.select_embedder("nomic", widget)
+        self.assertEqual("clustering", widget.init_method().instruction)
 
     def test_download_marks(self):
         model = self.widget.embedders_model

@@ -5,14 +5,16 @@ from AnyQt.QtCore import Qt, QItemSelectionModel
 from AnyQt.QtGui import QStandardItem, QStandardItemModel
 from AnyQt.QtWidgets import (
     QAbstractItemView,
-    QFormLayout,
+    QComboBox,
+    QGridLayout,
     QHeaderView,
+    QLabel,
+    QLineEdit,
     QPushButton,
     QSizePolicy,
     QStyle,
     QTableView,
     QVBoxLayout,
-    QWidget,
 )
 from Orange.widgets import gui
 from Orange.widgets.settings import Setting
@@ -79,7 +81,6 @@ class OWDocumentEmbedding(OWBaseVectorizer):
     icon = "icons/TextEmbedding.svg"
     priority = 300
 
-    buttons_area_orientation = Qt.Vertical
     settings_version = 4
 
     class Outputs(OWBaseVectorizer.Outputs):
@@ -102,17 +103,29 @@ class OWDocumentEmbedding(OWBaseVectorizer):
     embedder: str = Setting(default=DEFAULT_EMBEDDER)
     language: str = Setting(default=DEFAULT_LANGUAGE, schema_only=True)
     aggregator: str = Setting(default="Mean")
+    #: Instructions chosen for embedders, if different from the default
+    instructions: Dict[str, str] = Setting({}, schema_only=True)
+
+    CUSTOM = "Custom"
 
     def __init__(self):
         super().__init__()
         self.cancel_button = QPushButton(
             "Cancel", icon=self.style().standardIcon(QStyle.SP_DialogCancelButton)
         )
+        # Enter in the line edit must not press the button
+        self.cancel_button.setAutoDefault(False)
         self.cancel_button.clicked.connect(self.cancel)
         self.buttonsArea.layout().addWidget(self.cancel_button)
         self.cancel_button.setDisabled(True)
         # it should be only set when setting loaded from schema/workflow
         self.__pending_language = self.language
+
+    def _add_hide_checkbox(self):
+        gui.checkBox(
+            self.buttonsArea, self, "hidden_cb", "Hide embedding attributes",
+            callback=self.commit.deferred,
+        )
 
     def create_configuration_layout(self):
         if self.embedder not in MODELS:
@@ -170,9 +183,27 @@ class OWDocumentEmbedding(OWBaseVectorizer):
         view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         layout.addWidget(view)
 
-        self.fasttext_box = QWidget()
-        form = QFormLayout(self.fasttext_box)
-        form.setContentsMargins(0, 0, 0, 0)
+        layout.addLayout(self._create_model_settings())
+
+        self._update_download_marks()
+        self._fit_view()
+        self._select_embedder_row()
+        view.selectionModel().selectionChanged.connect(self._on_embedder_selected)
+        return layout
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._fit_view()  # sizes are known only after the style is applied
+
+    def _create_model_settings(self) -> QGridLayout:
+        """
+        Settings of particular embedders. They are always shown, and disabled
+        for other embedders, so that the widget does not change its size.
+        """
+        self.instruction_cb = QComboBox()
+        self.instruction_cb.activated.connect(self._on_instruction_selected)
+        self.instruction_edit = QLineEdit()
+        self.instruction_edit.editingFinished.connect(self._on_instruction_edited)
         self.language_cb = gui.comboBox(
             None,
             self,
@@ -190,24 +221,36 @@ class OWDocumentEmbedding(OWBaseVectorizer):
             sendSelectedValue=True,  # value is actual string not index
             callback=self.on_change,
         )
-        form.addRow("Language:", self.language_cb)
-        form.addRow("Aggregator:", self.aggregator_cb)
-        layout.addWidget(self.fasttext_box)
+        for combo in (self.instruction_cb, self.language_cb, self.aggregator_cb):
+            combo.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+            combo.setMinimumWidth(150)
 
-        self._update_download_marks()
-        self._fit_view()
-        self._select_embedder_row()
-        view.selectionModel().selectionChanged.connect(self._on_embedder_selected)
-        return layout
+        self.instruction_label = QLabel("Instruction:")
+        language_label = QLabel("Language:")
+        aggregator_label = QLabel("Aggregator:")
+        self.fasttext_controls = (
+            language_label, self.language_cb, aggregator_label, self.aggregator_cb
+        )
+        grid = QGridLayout()
+        grid.setContentsMargins(4, 4, 4, 0)
+        grid.setColumnStretch(3, 1)
+        grid.addWidget(self.instruction_label, 0, 0)
+        grid.addWidget(self.instruction_cb, 0, 1)
+        grid.addWidget(self.instruction_edit, 0, 2, 1, 2)
+        grid.addWidget(language_label, 1, 0)
+        grid.addWidget(self.language_cb, 1, 1)
+        grid.addWidget(aggregator_label, 1, 2)
+        grid.addWidget(self.aggregator_cb, 1, 3, Qt.AlignLeft)
+        return grid
 
     def _fit_view(self):
         view = self.embedders_view
         view.resizeColumnsToContents()
         header = view.horizontalHeader()
         width = sum(header.sectionSize(i) for i in range(header.count()))
-        height = header.sizeHint().height() + sum(
-            view.rowHeight(i) for i in range(self.embedders_model.rowCount())
-        )
+        view.resizeRowsToContents()
+        height = max(header.sizeHint().height(), header.height()) \
+            + view.verticalHeader().length()
         frame = 2 * view.frameWidth()
         view.setMinimumWidth(width + frame + 24)
         view.setFixedHeight(height + frame)
@@ -229,7 +272,78 @@ class OWDocumentEmbedding(OWBaseVectorizer):
         self._update_embedder_controls()
 
     def _update_embedder_controls(self):
-        self.fasttext_box.setVisible(self.embedder == "fasttext")
+        is_fasttext = self.embedder == "fasttext"
+        for control in self.fasttext_controls:
+            control.setEnabled(is_fasttext)
+            control.setToolTip("" if is_fasttext else "Used only by fastText")
+
+        model = MODELS[self.embedder]["model"]
+        instructions = getattr(model, "Instructions", {})
+        custom = getattr(model, "CustomInstructions", False)
+        self.instruction_cb.clear()
+        self.instruction_cb.addItems(list(instructions))
+        if custom:
+            self.instruction_cb.addItem(self.CUSTOM)
+        self.instruction_label.setEnabled(bool(instructions))
+        self.instruction_cb.setEnabled(self.instruction_cb.count() > 1)
+        self.instruction_edit.setEnabled(custom)
+        self.instruction_edit.setPlaceholderText(
+            "" if instructions else "Not used by this model"
+        )
+        self._show_instruction()
+
+    def _instruction(self) -> Optional[str]:
+        """Instruction for the current embedder; None if it does not use them"""
+        model = MODELS[self.embedder]["model"]
+        instructions = getattr(model, "Instructions", {})
+        if not instructions:
+            return None
+        text = self.instructions.get(self.embedder)
+        if text and (model.CustomInstructions or text in instructions.values()):
+            return text
+        return model.default_instruction()
+
+    def _show_instruction(self):
+        text = self._instruction()
+        self.instruction_edit.setText(text or "")
+        self.instruction_edit.setCursorPosition(0)
+        if text is None:
+            tip = "This model was trained without instructions"
+        else:
+            model = MODELS[self.embedder]["model"]
+            texts = list(model.Instructions.values())
+            self.instruction_cb.setCurrentIndex(
+                texts.index(text) if text in texts else len(texts)
+            )
+            tip = "Tells the model what kind of similarity matters. " \
+                  "The model receives:\n\n" + model.prompt_for(text) + "<document>"
+        self.instruction_cb.setToolTip(tip)
+        self.instruction_edit.setToolTip(tip)
+
+    def _set_instruction(self, text: str):
+        old = self._instruction()
+        default = MODELS[self.embedder]["model"].default_instruction()
+        instructions = dict(self.instructions)
+        instructions.pop(self.embedder, None)
+        if text and text != default:
+            instructions[self.embedder] = text
+        self.instructions = instructions
+        self._show_instruction()
+        if self._instruction() != old:
+            self.on_change()
+
+    def _on_instruction_selected(self, index: int):
+        texts = list(MODELS[self.embedder]["model"].Instructions.values())
+        if index < len(texts):
+            self._set_instruction(texts[index])
+        else:  # custom: let the user edit the current text
+            self.instruction_edit.setFocus()
+            self.instruction_edit.selectAll()
+
+    def _on_instruction_edited(self):
+        text = self.instruction_edit.text().strip()
+        if text != self._instruction():
+            self._set_instruction(text)
 
     def _update_download_marks(self):
         for row in range(self.embedders_model.rowCount()):
@@ -283,7 +397,8 @@ class OWDocumentEmbedding(OWBaseVectorizer):
         if self.aggregator not in AGGREGATORS:
             self.aggregator = "Mean"
         return TextEmbedder(
-            self.embedder, language=self.language, aggregator=self.aggregator
+            self.embedder, language=self.language, aggregator=self.aggregator,
+            instruction=self._instruction(),
         )
 
     def update_method(self):

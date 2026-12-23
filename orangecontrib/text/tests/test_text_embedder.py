@@ -144,6 +144,23 @@ class TestTransformerModel(TempHubMixin, unittest.TestCase):
         self.assertEqual(model.cache_key("a"), lm.E5Small().cache_key("a"))
 
 
+    def test_prompt(self):
+        # changing these prompts would change embeddings in existing workflows
+        similar = "Instruct: Retrieve semantically similar text\nQuery:"
+        for model, prompt in (
+            (lm.Harrier, similar + " "), (lm.Qwen3, similar),
+            (lm.E5Small, "query: "), (lm.Nomic, "clustering: "),
+            (lm.MiniLM, ""), (lm.BGEM3, ""),
+        ):
+            self.assertEqual(prompt, model().prompt)
+        self.assertEqual("Instruct: Abc\nQuery: ", lm.Harrier("Abc").prompt)
+        self.assertEqual("classification: ", lm.Nomic("classification").prompt)
+        self.assertRaises(ValueError, lm.Nomic, "Abc")
+        self.assertNotEqual(
+            lm.Harrier().cache_key("a"), lm.Harrier("Abc").cache_key("a")
+        )
+
+
 class TestNumpyTransformers(unittest.TestCase):
     def test_activations(self):
         x = np.array([-100, -3, -1, -.1, 0, .1, 1, 3, 100], dtype=np.float32)
@@ -336,9 +353,36 @@ class TestTextEmbedder(TempHubMixin, unittest.TestCase):
             self.assertNotEqual(minilm, features("sbert"))
             self.assertNotEqual(minilm[0], minilm[1])
 
+    def test_instruction(self):
+        """Apply Domain uses the same instruction; features differ by it"""
+        prompts = []
+
+        def embed(model, texts, callback=None):
+            prompts.append(model.prompt)
+            return np.ones((len(texts), 640)), np.zeros(len(texts), dtype=bool)
+
+        def features(instruction):
+            embedder = TextEmbedder("harrier", instruction=instruction)
+            return embedder.transform(self._corpus(["a"]))[0].domain
+
+        with patch.object(lm.Harrier, "embed", embed), \
+                patch.object(lm.Harrier, "is_cached", return_value=True):
+            domain = features("Abc")
+            self._corpus(["b"]).transform(pickle.loads(pickle.dumps(domain)))
+            self.assertEqual(["Instruct: Abc\nQuery: "] * 2, prompts)
+
+            self.assertEqual(domain.attributes, features("Abc").attributes)
+            self.assertNotEqual(domain.attributes, features(None).attributes)
+            default = lm.Harrier.default_instruction()
+            self.assertEqual(
+                features(default).attributes, features(None).attributes
+            )
+
     def test_report(self):
         self.assertEqual(
-            (("Embedder", "Harrier 270M"), ("Max. tokens", "2048")),
+            (("Embedder", "Harrier 270M"),
+             ("Instruction", "Retrieve semantically similar text"),
+             ("Max. tokens", "2048")),
             TextEmbedder("harrier").report(),
         )
         self.assertEqual(

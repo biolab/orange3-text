@@ -145,9 +145,15 @@ class TransformerModel(LocalModel):
     NetworkArgs: ClassVar[dict]
     #: Pooling of token embeddings: "mean", "cls" or "last"
     Pooling: ClassVar[str]
-    #: Prompt prepended to each document; chosen for symmetric tasks
-    #: (clustering, classification, similarity), not for retrieval
-    Prompt: ClassVar[str] = ""
+    #: Names and texts of suggested instructions, which tell the model what kind
+    #: of similarity matters; the first is the default. They are chosen for
+    #: symmetric tasks (clustering, classification, similarity), not retrieval.
+    #: Empty for models trained without instructions.
+    Instructions: ClassVar[dict[str, str]] = {}
+    #: Text with an instruction, prepended to each document
+    PromptTemplate: ClassVar[str] = "{}"
+    #: Does the model accept any instruction or only those in `Instructions`?
+    CustomInstructions: ClassVar[bool] = False
     #: Documents are truncated to this number of tokens (prompt included);
     #: for long-context models it is below the model's limit to bound time
     #: and memory on CPU
@@ -159,8 +165,24 @@ class TransformerModel(LocalModel):
     #: Maximal number of batches computed in parallel
     MaxThreads = 8
 
-    def __init__(self):
+    def __init__(self, instruction: str | None = None):
         self._tokenizer = None
+        self.prompt = self.prompt_for(instruction)
+
+    @classmethod
+    def default_instruction(cls) -> str | None:
+        return next(iter(cls.Instructions.values()), None)
+
+    @classmethod
+    def prompt_for(cls, instruction: str | None = None) -> str:
+        """Prompt with the given (or the default) instruction"""
+        instruction = instruction or cls.default_instruction()
+        if instruction is None:
+            return ""
+        if not cls.CustomInstructions \
+                and instruction not in cls.Instructions.values():
+            raise ValueError(f"{cls.name} does not support this instruction.")
+        return cls.PromptTemplate.format(instruction)
 
     @property
     def model_filename(self) -> str:
@@ -190,10 +212,10 @@ class TransformerModel(LocalModel):
         return self._tokenizer
 
     def tokenize(self, texts: Sequence[str]) -> list:
-        return self.tokenizer.encode_batch([self.Prompt + t for t in texts])
+        return self.tokenizer.encode_batch([self.prompt + t for t in texts])
 
     def cache_key(self, text: str) -> str:
-        key = f"{self.MaxTokens}\n{self.Prompt}{text}"
+        key = f"{self.MaxTokens}\n{self.prompt}{text}"
         return hashlib.md5(key.encode("utf-8", "replace")).hexdigest()
 
     def embed(
@@ -313,13 +335,24 @@ class TransformerModel(LocalModel):
             shutil.copyfileobj(src, f)
 
 
+#: Suggestions for models that follow instructions in natural language
+INSTRUCTIONS = {
+    "Similar meaning": "Retrieve semantically similar text",
+    "Topic": "Identify the topic or theme of the given text",
+    "Associated words":
+        "Identify objects, places and activities associated with the word",
+}
+
+
 class Harrier(TransformerModel):
     name = "harrier-oss-v1-270m"
     HFSource = "microsoft/harrier-oss-v1-270m"
     Network = nt.Gemma3
     NetworkArgs = {"heads": 4, "kv_heads": 1}
     Pooling = "last"
-    Prompt = "Instruct: Retrieve semantically similar text\nQuery: "
+    Instructions = INSTRUCTIONS
+    PromptTemplate = "Instruct: {}\nQuery: "
+    CustomInstructions = True
     MaxTokens = 2048
 
 
@@ -338,7 +371,8 @@ class E5Small(TransformerModel):
     Network = nt.Bert
     NetworkArgs = {"heads": 12}
     Pooling = "mean"
-    Prompt = "query: "  # recommended for symmetric tasks
+    Instructions = {"Similarity": "query"}  # recommended for symmetric tasks
+    PromptTemplate = "{}: "
     MaxTokens = 512
 
 
@@ -348,7 +382,10 @@ class Nomic(TransformerModel):
     Network = nt.NomicBert
     NetworkArgs = {"heads": 12}
     Pooling = "mean"
-    Prompt = "clustering: "
+    Instructions = {
+        "Clustering": "clustering", "Classification": "classification"
+    }
+    PromptTemplate = "{}: "
     MaxTokens = 4096
 
 
@@ -368,7 +405,9 @@ class Qwen3(TransformerModel):
     Network = nt.Qwen3
     NetworkArgs = {"heads": 16, "kv_heads": 8}
     Pooling = "last"
-    Prompt = "Instruct: Retrieve semantically similar text\nQuery:"
+    Instructions = INSTRUCTIONS
+    PromptTemplate = "Instruct: {}\nQuery:"
+    CustomInstructions = True
     MaxTokens = 2048
 
 
