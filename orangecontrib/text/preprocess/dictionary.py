@@ -5,11 +5,18 @@
 # Licensed under the GNU LGPL v2.1 - https://www.gnu.org/licenses/old-licenses/lgpl-2.1.en.html
 
 """This module implements the concept of a Dictionary -- a mapping between words
-and their integer ids."""
+and their integer ids.
+
+The class is adapted from gensim (gensim.corpora.dictionary).
+"""
 
 from collections import defaultdict
 from collections.abc import Mapping
+import importlib.machinery
+import importlib.util
 import itertools
+import sys
+import types
 from typing import Optional, List, Tuple
 
 
@@ -627,3 +634,28 @@ class Dictionary(Mapping):
             result.dfs[idx] = result.dfs.get(idx, 0)
 
         return result
+
+    @classmethod
+    def from_gensim(cls, obj):
+        """
+        Convert gensim's Dictionary to this class. Other objects are returned
+        unchanged.
+        """
+        if (type(obj).__module__ == "gensim.corpora.dictionary"
+                and type(obj).__name__ == "Dictionary"):
+            result = cls()
+            result.__dict__.update(obj.__dict__)
+            return result
+        return obj
+
+
+# Pickles saved before gensim was removed (e.g. corpora with bag of words) refer
+# to gensim's Dictionary. When gensim is not installed, load this class instead.
+# Unpickling also needs the top-level module. The stub is not a package, so
+# importing anything from gensim still raises ImportError.
+if "gensim" not in sys.modules and importlib.util.find_spec("gensim") is None:
+    stub = types.ModuleType(
+        "gensim", "Stub for loading old pickles; gensim is not installed.")
+    stub.__spec__ = importlib.machinery.ModuleSpec("gensim", None)
+    sys.modules["gensim"] = stub
+    sys.modules["gensim.corpora.dictionary"] = sys.modules[__name__]

@@ -1,15 +1,19 @@
 from sklearn.decomposition import NMF
 
-from .topics import SklearnWrapper
+from .topics import TopicModel, normalize_rows
 
 
-class NmfWrapper(SklearnWrapper):
+class NmfWrapper(TopicModel):
     name = 'Negative Matrix Factorization'
-    Model = NMF
+    method_name = 'Nmf'
 
-    def __init__(self, **kwargs):
-        super().__init__(
-            random_state=0,
-            max_iter=400,  # NMF sometimes needs more iterations
-            **kwargs
+    def _fit(self, X, on_progress):
+        # default initialization (nndsvda) fails in scikit-learn 1.8 with numpy 2.5
+        self.model = NMF(
+            n_components=self.num_topics, init="random", max_iter=400, random_state=0
         )
+        self.model.fit(X)
+        self.components = normalize_rows(self.model.components_)
+
+    def _transform(self, X):
+        return normalize_rows(self.model.transform(X))

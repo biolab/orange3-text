@@ -1,11 +1,10 @@
 from functools import wraps
 from math import ceil
-from typing import Union, List, Callable, Any, Tuple, Optional
+from typing import List, Callable, Any, Tuple, Optional
 
 import numpy as np
 import scipy.sparse as sp
 from Orange.data import Domain, DiscreteVariable
-from gensim.matutils import Sparse2Corpus
 
 from orangecontrib.text import Corpus
 from orangecontrib.text.language import infer_language_from_variable

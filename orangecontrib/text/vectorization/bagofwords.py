@@ -22,10 +22,12 @@ Then create :class:`BowVectorizer` object and call transform:
 """
 
 from collections import OrderedDict
-import numpy as np
+from functools import partial
 
+import numpy as np
+import scipy.sparse as sp
 from Orange.util import dummy_callback
-from sklearn.feature_extraction.text import TfidfTransformer, CountVectorizer
+from sklearn.preprocessing import normalize
 
 from orangecontrib.text.preprocess.dictionary import Dictionary
 from orangecontrib.text.vectorization.base import BaseVectorizer,\
@@ -45,21 +47,22 @@ class BowVectorizer(BaseVectorizer):
     L2 = 'L2 (Euclidean)'
 
     wlocals = OrderedDict((
-        (COUNT, True),
-        (BINARY, True),
-        (SUBLINEAR, True),
+        (COUNT, lambda tf: tf),
+        (BINARY, lambda tf: np.greater(tf, 0).astype(int) if tf.size
+                            else np.array([], dtype=int)),
+        (SUBLINEAR, lambda tf: 1 + np.log(tf)),
     ))
 
     wglobals = OrderedDict((
-        (NONE, True),
-        (IDF, True),
-        (SMOOTH, True),
+        (NONE, lambda df, N: 1),
+        (IDF, lambda df, N: np.log(N/df)),
+        (SMOOTH, lambda df, N: np.log(1 + N/df)),
     ))
 
     norms = OrderedDict((
         (NONE, None),
-        (L1, 'l1'),
-        (L2, 'l2'),
+        (L1, partial(normalize, norm='l1')),
+        (L2, partial(normalize, norm='l2')),
     ))
 
     def __init__(self, norm=NONE, wlocal=COUNT, wglobal=NONE):
@@ -67,82 +70,44 @@ class BowVectorizer(BaseVectorizer):
         self.wlocal = wlocal
         self.wglobal = wglobal
 
+    @staticmethod
+    def _count_matrix(documents, dictionary):
+        """ Sparse document-term matrix with word counts """
+        indptr, indices, data = [0], [], []
+        for doc in documents:
+            for index, count in dictionary.doc2bow(doc):
+                indices.append(index)
+                data.append(count)
+            indptr.append(len(indices))
+        return sp.csr_matrix(
+            (np.array(data, dtype=float), indices, indptr),
+            shape=(len(documents), len(dictionary))
+        )
+
     def _transform(self, corpus, source_dict=None, callback=dummy_callback):
         if len(corpus) == 0:
             return corpus
         temp_corpus = list(corpus.ngrams_iterator(' ', include_postags=True))
-        norm = self.norms[self.norm]
-        binary = self.wlocal == self.BINARY
-        use_idf = self.wglobal != self.NONE
-        smooth_idf = self.wglobal == self.SMOOTH
-        sublinear_tf = self.wlocal == self.SUBLINEAR
         if not source_dict:
             corpus.store_tokens(temp_corpus)
             dic = Dictionary(temp_corpus, prune_at=None)
-            if len(dic) == 0:
-                return corpus
-            callback(0.3)
-            vectorizer = CountVectorizer(
-                tokenizer=lambda x: x,
-                preprocessor=lambda x: x,
-                token_pattern=None,
-                lowercase=False,
-                binary=binary,
-                vocabulary=dic.token2id,
-            )
-            X_counts = vectorizer.fit_transform(temp_corpus)
-
-            callback(0.6)
-
-            transformer = TfidfTransformer(
-                norm=norm,
-                use_idf=use_idf,
-                smooth_idf=smooth_idf,
-                sublinear_tf=sublinear_tf
-            )
-            X = transformer.fit_transform(X_counts)
         else:
             dic = source_dict
-            callback(0.3)
-            vectorizer = CountVectorizer(
-                tokenizer=lambda x: x,
-                preprocessor=lambda x: x,
-                token_pattern=None,
-                lowercase=False,
-                binary=binary,
-                vocabulary=dic.token2id,
-            )
-            X_counts = vectorizer.transform(temp_corpus)
+        if len(dic) == 0:
+            return corpus
+        callback(0.3)
+        X = self._count_matrix(temp_corpus, dic)
+        callback(0.6)
 
-            callback(0.6)
-
-            # Fit the transformer directly on source_dict counts
-            transformer = TfidfTransformer(
-                norm=norm,
-                use_idf=use_idf,
-                smooth_idf=smooth_idf,
-                sublinear_tf=sublinear_tf
-            )
-
-            if use_idf:
-                # Manually set IDF values from gensim Dictionary
-                num_tokens = len(dic.token2id)
-                idf_values = np.ones(num_tokens)
-
-                for token_id, doc_freq in dic.dfs.items():
-                    if smooth_idf:
-                        idf_values[token_id] = np.log(
-                            (dic.num_docs + 1) / (doc_freq + 1)) + 1
-                    else:
-                        idf_values[token_id] = np.log(dic.num_docs / doc_freq) + 1
-
-                transformer.idf_ = idf_values
-            else:
-                # Fit on current data when not using pre-computed IDF
-                transformer.fit(X_counts)
-
-            X = transformer.transform(X_counts)
-
+        doc_freq = np.array([dic.dfs[i] for i in range(len(dic))])
+        weights = np.broadcast_to(
+            self.wglobals[self.wglobal](doc_freq, dic.num_docs), len(dic))
+        X.data = self.wlocals[self.wlocal](X.data) * weights[X.indices]
+        # words that appear in all documents have idf equal to 0
+        X.eliminate_zeros()
+        norm = self.norms[self.norm]
+        if norm:
+            X = norm(X)
         callback(0.9)
 
         # set compute values

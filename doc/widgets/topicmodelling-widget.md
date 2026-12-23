@@ -1,7 +1,7 @@
 Topic Modelling
 ===============
 
-Topic modelling with Latent Dirichlet Allocation, Latent Semantic Indexing or Hierarchical Dirichlet Process.
+Topic modelling with Latent Dirichlet Allocation, Latent Semantic Indexing or Negative Matrix Factorization.
 
 **Inputs**
 
@@ -15,26 +15,19 @@ Topic modelling with Latent Dirichlet Allocation, Latent Semantic Indexing or Hi
 
 **Topic Modelling** discovers abstract topics in a corpus based on clusters of words found in each document and their respective frequency. A document typically contains multiple topics in different proportions, thus the widget also reports on the topic weight per document.
 
-The widget wraps gensim's topic models ([LSI](https://radimrehurek.com/gensim/models/lsimodel.html), [LDA](https://radimrehurek.com/gensim/models/ldamodel.html), [HDP](https://radimrehurek.com/gensim/models/hdpmodel.html)).
+The widget supports Latent Dirichlet Allocation (LDA), Latent Semantic Indexing (LSI) and Negative Matrix Factorization (NMF).
 
-The first, LSI, can return both positive and negative words (words that are in a topic and those that aren't) and concurrently topic weights, that can be positive or negative. As stated by the main gensim's developer, Radim Řehůřek: *"LSI topics are not supposed to make sense; since LSI allows negative numbers, it boils down to delicate cancellations between topics and there's no straightforward way to interpret a topic."*
+LSI can return both positive and negative words (words that are in a topic and those that aren't) and concurrently topic weights, that can be positive or negative. As stated by the developer of gensim, Radim Řehůřek: *"LSI topics are not supposed to make sense; since LSI allows negative numbers, it boils down to delicate cancellations between topics and there's no straightforward way to interpret a topic."*
 
-LDA can be more easily interpreted, while HDP has many parameters - the parameter that corresponds to the number of topics is *Top level truncation level (T)*. The smallest number of topics that one can retrieve is 10.
+LDA and NMF can be more easily interpreted, since their weights are never negative.
 
 ![](images/Topic-Modelling-stamped.png)
 
 1. Topic modelling algorithm:
    - [Latent Semantic Indexing](https://en.wikipedia.org/wiki/Latent_semantic_analysis). Returns both negative and positive words and topic weights.
    - [Latent Dirichlet Allocation](https://en.wikipedia.org/wiki/Latent_Dirichlet_allocation)
-   - [Hierarchical Dirichlet Process](https://en.wikipedia.org/wiki/Hierarchical_Dirichlet_process)
-2. Parameters for the algorithm. LSI and LDA accept only the number of topics modelled, with the default set to 10. HDP, however, has more parameters. As this algorithm is computationally very demanding, we recommend you to try it on a subset or set all the required parameters in advance and only then run the algorithm (connect the input to the widget).
-   - First level concentration (γ): distribution at the first (corpus) level of Dirichlet Process
-   - Second level concentration (α): distribution at the second (document) level of Dirichlet Process
-   - The topic Dirichlet (α): concentration parameter used for the topic draws
-   - Top level truncation (Τ): corpus-level truncation (no of topics)
-   - Second level truncation (Κ): document-level truncation (no of topics)
-   - Learning rate (κ): step size
-   - Slow down parameter (τ)
+   - [Negative Matrix Factorization](https://en.wikipedia.org/wiki/Non-negative_matrix_factorization)
+2. Parameters for the algorithm. All methods accept the number of topics modelled, with the default set to 10.
 3. Produce a report.
 4. If *Commit Automatically* is on, changes are communicated automatically. Alternatively press *Commit*.
 

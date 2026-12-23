@@ -1,8 +1,10 @@
 from typing import Dict
+
 import numpy as np
 
 from Orange.data.util import SharedComputeValue
 from Orange.util import dummy_callback
+
 from orangecontrib.text.preprocess.dictionary import Dictionary
 
 
@@ -56,6 +58,11 @@ class SharedTransform:
         self.vectorizer = vectorizer
         self.kwargs = kwargs
 
+    def __setstate__(self, state):
+        """ Older pickles contain gensim's Dictionary; replace it with ours """
+        self.__dict__.update(state)
+        self.kwargs = {k: Dictionary.from_gensim(v) for k, v in self.kwargs.items()}
+
     def __call__(self, corpus):
         if callable(self.preprocessor):
             corpus = self.preprocessor(corpus)
@@ -87,7 +94,7 @@ class SharedTransform:
         )
 
     def __hash__(self):
-        kwargs = frozenset(self.__hashable_dict(self.kwargs['source_dict']).items())
+        kwargs = frozenset(self.__hashable_dict(self.kwargs).items())
         return hash((type(self), self.preprocessor, self.vectorizer, kwargs))
 
 

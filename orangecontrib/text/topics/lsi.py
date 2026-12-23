@@ -1,27 +1,20 @@
-from numpy import float64
-from gensim.models import LsiModel
+import numpy as np
+from sklearn.utils.extmath import randomized_svd
 
-from .topics import GensimWrapper
-
-
-class LsiModelProxy(LsiModel):
-    update = LsiModel.add_documents
-
-    def add_documents(self, corpus, chunksize=None, decay=None):
-        """
-        add_documents calls update which is equal to super().add_documents
-
-        It is made because of mechanism in topics.py which disables update in
-        some cases. In case of Lsi disabling update must results in disabling
-        add_documents.
-        """
-        self.update(corpus, chunksize, decay)
+from .topics import TopicModel
 
 
-class LsiWrapper(GensimWrapper):
+class LsiWrapper(TopicModel):
     name = 'Latent Semantic Indexing'
-    Model = LsiModelProxy
+    method_name = 'LsiModel'
     has_negative_weights = True
 
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs, dtype=float64)
+    def _fit(self, X, on_progress):
+        k = min(self.num_topics, *X.shape)
+        _, s, components = randomized_svd(X, k, n_iter=7, random_state=0)
+        # the rank of the matrix can be lower than the number of topics
+        rank = np.sum(s > s[0] * max(X.shape) * np.finfo(float).eps)
+        self.components = components[:rank]
+
+    def _transform(self, X):
+        return X @ self.components.T
