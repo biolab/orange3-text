@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import warnings
-from typing import Callable, Optional, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
+from Orange.data import Domain, Table, Variable
+from Orange.data.util import SharedComputeValue
 from Orange.util import dummy_callback
 
 from orangecontrib.text import Corpus
@@ -100,6 +102,85 @@ def max_tokens(embedder: str) -> Optional[int]:
     return getattr(model, "MaxTokens", None)
 
 
+class SharedEmbedding:
+    """
+    Embedding of documents from new data; the shared part of compute values of
+    embedding features.
+
+    Instances are equal if they embed into the same space, disregarding which
+    text features are embedded. Separately embedded corpora thus have equal
+    features, even if their texts are in differently named variables.
+
+    Args:
+        embedder: embedder with a fixed language
+        text_features: text features of the original corpus
+        preprocessor: preprocessor of the original corpus; used by fastText
+    """
+
+    def __init__(self, embedder: TextEmbedder, text_features: Sequence[Variable],
+                 preprocessor: Optional[Callable] = None):
+        self.embedder = embedder
+        self.text_features = list(text_features)
+        self.preprocessor = preprocessor
+
+    def __call__(self, data: Table) -> Optional[np.ndarray]:
+        """Return embeddings, or None if data does not contain the text"""
+        corpus = self._corpus(data)
+        if corpus is None:
+            return None
+        if self.preprocessor is not None and not corpus.has_tokens():
+            corpus = self.preprocessor(corpus)
+        embeddings, _ = self.embedder.embed(corpus)
+        dims = MODELS[self.embedder.embedder]["dims"]
+        missing = np.full(dims, np.nan)
+        return np.array(
+            [missing if e is None else e for e in embeddings], dtype=float
+        ).reshape(len(data), dims)
+
+    def _corpus(self, data: Table) -> Optional[Corpus]:
+        """
+        Corpus with text features of the original corpus or, if data does not
+        have them, with text features chosen in data (if it is a corpus).
+        """
+        features = self.text_features
+        if not all(f in data.domain or f.compute_value for f in features):
+            if not isinstance(data, Corpus) or not data.text_features:
+                return None
+            features = data.text_features
+        if isinstance(data, Corpus) and list(data.text_features) == features:
+            return data
+        table = data.transform(Domain([], metas=features))
+        return Corpus.from_numpy(
+            table.domain, table.X, metas=table.metas, text_features=features,
+            language=table.attributes.get("language"),
+        )
+
+    def __eq__(self, other):
+        return type(self) is type(other) and self.embedder == other.embedder
+
+    def __hash__(self):
+        return hash((type(self), self.embedder))
+
+
+class EmbeddingComputeValue(SharedComputeValue):
+    """Compute value for a dimension of the embedding"""
+
+    def __init__(self, compute_shared: SharedEmbedding, dim: int):
+        super().__init__(compute_shared)
+        self.dim = dim
+
+    def compute(self, data: Table, shared_data: Optional[np.ndarray]) -> np.ndarray:
+        if shared_data is None:
+            return np.full(len(data), np.nan)
+        return shared_data[:, self.dim]
+
+    def __eq__(self, other):
+        return super().__eq__(other) and self.dim == other.dim
+
+    def __hash__(self):
+        return hash((super().__hash__(), self.dim))
+
+
 class TextEmbedder(BaseVectorizer):
     """
     Embeds documents with a local model from `MODELS`.
@@ -137,6 +218,36 @@ class TextEmbedder(BaseVectorizer):
             return lm.FastTextModel(language)
         return MODELS[self.embedder]["model"]()
 
+    def _space(self) -> Tuple:
+        """Settings that define the embedding space"""
+        if self.is_fasttext:
+            return self.embedder, self.language, self.aggregator
+        return (self.embedder,)
+
+    def __eq__(self, other):
+        return type(self) is type(other) and self._space() == other._space()
+
+    def __hash__(self):
+        return hash((type(self), self._space()))
+
+    def embed(
+        self, corpus: Corpus, callback: Callable = dummy_callback
+    ) -> Tuple[Union[np.ndarray, List[Optional[np.ndarray]]], int]:
+        """
+        Embed documents; download the model if necessary.
+
+        Returns:
+            Embeddings (None for documents that can not be embedded) and the
+            number of truncated documents.
+        """
+        model = self.model(corpus.language)
+        if not model.is_cached():
+            model.download()
+        if self.is_fasttext:
+            return model.embed(list(corpus.ngrams), self.aggregator, callback), 0
+        embeddings, truncated = model.embed(corpus.documents, callback)
+        return embeddings, int(truncated.sum())
+
     def _transform(
         self, corpus: Corpus, _, callback: Callable = dummy_callback
     ) -> Tuple[Optional[Corpus], Optional[Corpus]]:
@@ -145,23 +256,25 @@ class TextEmbedder(BaseVectorizer):
             Corpus with embeddings (None if no document was embedded) and a
             corpus of skipped documents (None if none were skipped).
         """
-        model = self.model(corpus.language)
-        if not model.is_cached():
-            model.download()
-        self.n_truncated = 0
-        if self.is_fasttext:
-            embs = model.embed(list(corpus.ngrams), self.aggregator, callback)
-        else:
-            embs, truncated = model.embed(corpus.documents, callback)
-            self.n_truncated = int(truncated.sum())
-
+        embs, self.n_truncated = self.embed(corpus, callback)
         skipped = np.array([e is None for e in embs], dtype=bool)
         new_corpus = None
         if not np.all(skipped):
             embedded = np.vstack([e for e in embs if e is not None])
+            shared = SharedEmbedding(
+                TextEmbedder(
+                    self.embedder, self.language or corpus.language, self.aggregator
+                ),
+                corpus.text_features,
+                corpus.used_preprocessor if self.is_fasttext else None,
+            )
             new_corpus = corpus[~skipped].extend_attributes(
                 embedded.astype(float),
                 [f"Dim{i + 1}" for i in range(embedded.shape[1])],
+                compute_values=[
+                    EmbeddingComputeValue(shared, i)
+                    for i in range(embedded.shape[1])
+                ],
                 var_attrs={"embedding-feature": True, "hidden": True},
             )
         skipped_corpus = None

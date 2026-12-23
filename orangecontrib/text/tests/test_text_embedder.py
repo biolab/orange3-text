@@ -1,9 +1,11 @@
 import os
+import pickle
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
 import numpy as np
+from Orange.data import Domain, StringVariable, Table
 
 from orangecontrib.text import Corpus
 from orangecontrib.text.vectorization import local_models as lm
@@ -258,6 +260,81 @@ class TestTextEmbedder(TempHubMixin, unittest.TestCase):
         )
         self.assertEqual("Skipped documents", skipped.name)
         self.assertTrue(embedded.domain.attributes[-1].attributes["hidden"])
+
+    @staticmethod
+    def _corpus(texts, name="text", cls=Corpus):
+        domain = Domain([], metas=[StringVariable(name)])
+        data = Table.from_list(domain, [[t] for t in texts])
+        if cls is Corpus:
+            data = Corpus.from_numpy(
+                domain, data.X, metas=data.metas, text_features=[domain.metas[0]],
+                language="en",
+            )
+        return data
+
+    @staticmethod
+    def _embed(_, texts, callback=None):
+        """Dimensions contain lengths of texts"""
+        embs = np.array([[len(t)] * 384 for t in texts], dtype=np.float32)
+        return embs + np.arange(384), np.zeros(len(texts), dtype=bool)
+
+    def test_apply_domain(self):
+        with patch.object(lm.MiniLM, "embed", self._embed), \
+                patch.object(lm.MiniLM, "is_cached", return_value=True):
+            embedded, _ = TextEmbedder("minilm").transform(self._corpus(["a", "bcd"]))
+            domain = pickle.loads(pickle.dumps(embedded.domain))
+            expected = self._embed(None, ["ab", "c"])[0]
+            for new in (
+                self._corpus(["ab", "c"]),
+                self._corpus(["ab", "c"], cls=Table),
+                self._corpus(["ab", "c"], name="other"),
+            ):
+                for dom in (embedded.domain, domain):
+                    np.testing.assert_equal(new.transform(dom).X, expected)
+            # there is no text to embed
+            new = self._corpus(["ab", "c"], name="other", cls=Table)
+            self.assertTrue(np.all(np.isnan(new.transform(domain).X)))
+            self.assertEqual((0, 384), new[:0].transform(domain).X.shape)
+
+    def test_apply_domain_embeds_once(self):
+        with patch.object(lm.MiniLM, "embed") as embed, \
+                patch.object(lm.MiniLM, "is_cached", return_value=True):
+            embed.side_effect = lambda texts, _: self._embed(None, texts)
+            embedded, _ = TextEmbedder("minilm").transform(self._corpus(["a"]))
+            embed.reset_mock()
+            embedded.transform(Domain(embedded.domain.attributes[:5]))
+            embed.assert_not_called()
+            self._corpus(["ab", "c"]).transform(embedded.domain)
+            embed.assert_called_once()
+
+    def test_apply_domain_fasttext(self):
+        model = lm.FastTextModel("en")
+        vectors = np.repeat([[1], [3]], 300, axis=1).astype(np.float16)
+        np.save(lm.cached_path(model.vectors_filename), vectors)
+        with open(lm.cached_path(model.vocabulary_filename), "w",
+                  encoding="utf-8") as f:
+            f.write("human\ninterface")
+        embedded, _ = TextEmbedder("fasttext").transform(self._corpus(["human"]))
+        new = self._corpus(["human interface", "unknown"])
+        for data in (new, self._corpus(["human interface", "unknown"], cls=Table)):
+            transformed = data.transform(embedded.domain).X
+            np.testing.assert_equal(transformed[0], 2)
+            self.assertTrue(np.all(np.isnan(transformed[1])))
+
+    def test_equal_features(self):
+        """Separately embedded corpora can be compared"""
+        def features(embedder, name="text"):
+            corpus = self._corpus(["a"], name=name)
+            return TextEmbedder(embedder).transform(corpus)[0].domain.attributes
+
+        with patch.object(lm.MiniLM, "embed", self._embed), \
+                patch.object(lm.SBERT, "embed", self._embed), \
+                patch.object(lm.LocalModel, "is_cached", return_value=True):
+            minilm = features("minilm")
+            self.assertEqual(minilm, features("minilm", "other"))
+            self.assertEqual(hash(minilm), hash(features("minilm", "other")))
+            self.assertNotEqual(minilm, features("sbert"))
+            self.assertNotEqual(minilm[0], minilm[1])
 
     def test_report(self):
         self.assertEqual(
