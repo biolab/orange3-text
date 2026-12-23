@@ -38,7 +38,7 @@ from orangecontrib.text.widgets.utils.owbasevectorizer import (
 LANGUAGES = FASTTEXT_LANGUAGES
 
 KeyRole = Qt.UserRole + 1
-DOWNLOADED_COLUMN = 6
+DOWNLOADED_COLUMN, MODEL_COLUMN = 0, 1
 
 
 class EmbeddingVectorizer(Vectorizer):
@@ -121,13 +121,12 @@ class OWDocumentEmbedding(OWBaseVectorizer):
 
         self.embedders_model = QStandardItemModel(self)
         self.embedders_model.setHorizontalHeaderLabels(
-            ["Model", "Year", "Size", "Dims", "Max tokens", "Typical use", ""]
+            ["", "Model", "Year", "Size", "Dims", "Max tokens", "Typical use"]
         )
         tooltips = [
-            None, "Year of publication", "Number of parameters",
+            "Downloaded", None, "Year of publication", "Number of parameters",
             "Embedding dimensions",
             "Documents are truncated to this number of tokens", None,
-            "Downloaded",
         ]
         for column, tip in enumerate(tooltips):
             if tip:
@@ -135,19 +134,19 @@ class OWDocumentEmbedding(OWBaseVectorizer):
         for key, info in MODELS.items():
             tokens = max_tokens(key)
             row = [
+                QStandardItem(),
                 QStandardItem(info["name"]),
                 QStandardItem(str(info["year"])),
                 QStandardItem(info["size"]),
                 QStandardItem(str(info["dims"])),
                 QStandardItem(f"{tokens:,}" if tokens else "–"),
                 QStandardItem(info["use"]),
-                QStandardItem(),
             ]
             row[0].setData(key, KeyRole)
             for item in row:
                 item.setEditable(False)
                 item.setToolTip(info["description"])
-            for item in row[1:5]:
+            for item in row[2:6]:
                 item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             row[DOWNLOADED_COLUMN].setTextAlignment(Qt.AlignCenter)
             self.embedders_model.appendRow(row)
@@ -166,7 +165,7 @@ class OWDocumentEmbedding(OWBaseVectorizer):
         view.verticalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         header = view.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeToContents)
-        header.setSectionResizeMode(0, QHeaderView.Stretch)
+        header.setSectionResizeMode(MODEL_COLUMN, QHeaderView.Stretch)
         header.setHighlightSections(False)
         view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         layout.addWidget(view)

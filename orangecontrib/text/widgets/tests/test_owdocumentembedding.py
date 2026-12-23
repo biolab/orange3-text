@@ -95,9 +95,9 @@ class TestOWDocumentEmbedding(WidgetTest):
     def test_table(self):
         model = self.widget.embedders_model
         self.assertEqual(len(MODELS), model.rowCount())
-        self.assertEqual("Typical use", model.horizontalHeaderItem(5).text())
+        self.assertEqual("Typical use", model.horizontalHeaderItem(6).text())
         self.assertEqual(MODELS["minilm"]["use"],
-                         model.item(self.widget._row_of("minilm"), 5).text())
+                         model.item(self.widget._row_of("minilm"), 6).text())
         self.assertEqual(DEFAULT_EMBEDDER, self.widget.embedder)
         self.assertTrue(self.widget.fasttext_box.isHidden())
 
