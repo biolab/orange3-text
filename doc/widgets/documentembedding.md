@@ -47,19 +47,21 @@ All embedders except fastText embed the document text, which is truncated to the
 Instructions
 ------------
 
-Some models are trained to follow an instruction that is added before each document. With the default instruction, Harrier embeds the word *relax* as
+Some models can follow an instruction that is added before each document. By default, Harrier and Qwen3 get only the document; their authors recommend instructions for search queries, but not for the documents that are searched. With the instruction *Similar meaning*, Harrier embeds the word *relax* as
 
     Instruct: Retrieve semantically similar text
     Query: relax
 
-The instruction affects which documents are similar. The default finds texts with a similar meaning. For grouping documents by their topic, or for finding things related to a word (*relax* and *sofa*), another instruction may work better.
+The instruction affects which documents are similar. It may help when grouping documents by their topic, or when embedding single words to find related things (*relax* and *sofa*). It can also make results worse, so compare them with those without an instruction.
 
 | Embedder | Instructions |
 | --- | --- |
-| Harrier, Qwen3 | Any. Choose *Similar meaning*, *Topic* or *Associated words*, or write your own, preferably in English. |
+| Harrier, Qwen3 | None (default) or any. Choose *Similar meaning*, *Topic* or *Associated words*, or write your own, preferably in English. |
 | Nomic Embed | *Clustering* or *Classification*. |
 | E5 Small | Always uses *query*, which its authors recommend for comparing texts. |
 | Others | None; they were trained without instructions. |
+
+Workflows saved with versions of the add-on in which the instruction could not be chosen keep using *Similar meaning* with Harrier and Qwen3.
 
 Embeddings computed with different instructions are not comparable. To embed new data in the same way, use **Apply Domain**, with the output of **Document Embedding** as the template data.
 

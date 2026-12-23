@@ -148,11 +148,13 @@ class TestTransformerModel(TempHubMixin, unittest.TestCase):
         # changing these prompts would change embeddings in existing workflows
         similar = "Instruct: Retrieve semantically similar text\nQuery:"
         for model, prompt in (
-            (lm.Harrier, similar + " "), (lm.Qwen3, similar),
-            (lm.E5Small, "query: "), (lm.Nomic, "clustering: "),
+            (lm.Harrier, ""), (lm.Qwen3, ""), (lm.E5Small, "query: "), (lm.Nomic, "clustering: "),
             (lm.MiniLM, ""), (lm.BGEM3, ""),
         ):
             self.assertEqual(prompt, model().prompt)
+        text = lm.INSTRUCTIONS["Similar meaning"]
+        self.assertEqual(similar + " ", lm.Harrier(text).prompt)
+        self.assertEqual(similar, lm.Qwen3(text).prompt)
         self.assertEqual("Instruct: Abc\nQuery: ", lm.Harrier("Abc").prompt)
         self.assertEqual("classification: ", lm.Nomic("classification").prompt)
         self.assertRaises(ValueError, lm.Nomic, "Abc")
@@ -381,7 +383,7 @@ class TestTextEmbedder(TempHubMixin, unittest.TestCase):
     def test_report(self):
         self.assertEqual(
             (("Embedder", "Harrier 270M"),
-             ("Instruction", "Retrieve semantically similar text"),
+             ("Instruction", "None"),
              ("Max. tokens", "2048")),
             TextEmbedder("harrier").report(),
         )

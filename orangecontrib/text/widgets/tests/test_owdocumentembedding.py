@@ -145,7 +145,7 @@ class TestOWDocumentEmbedding(WidgetTest):
         w = self.widget
         combo, edit = w.instruction_cb, w.instruction_edit
         for key, n_items, choice, custom in (
-            ("harrier", 4, True, True), ("qwen3", 4, True, True),
+            ("harrier", 5, True, True), ("qwen3", 5, True, True),
             ("nomic", 2, True, False), ("e5-small", 1, False, False),
             ("bge-m3", 0, False, False), ("fasttext", 0, False, False),
         ):
@@ -155,15 +155,16 @@ class TestOWDocumentEmbedding(WidgetTest):
                 self.assertEqual(custom, w.CUSTOM in self._items())
                 self.assertEqual(choice, combo.isEnabled())
                 self.assertEqual(custom, edit.isEnabled())
-                self.assertEqual(n_items > 0, bool(edit.text()))
-                self.assertEqual(max(0, n_items > 0) - 1, combo.currentIndex())
+                # by default, models that accept any instruction get none
+                self.assertEqual(n_items > 0 and not custom, bool(edit.text()))
+                self.assertEqual(0 if n_items else -1, combo.currentIndex())
 
     def test_instruction(self):
         w = self.widget
         self.send_signal("Corpus", self.corpus)
         self.wait_until_finished()
-        default = "Retrieve semantically similar text"
-        self.assertEqual(default, w.vectorizer.method.instruction)
+        self.assertEqual("None", w.instruction_cb.currentText())
+        self.assertEqual("", w.vectorizer.method.instruction)
 
         self._choose_instruction("Topic")
         self.wait_until_finished()
@@ -181,9 +182,11 @@ class TestOWDocumentEmbedding(WidgetTest):
         self._type_instruction(topic)
         self.assertEqual("Topic", w.instruction_cb.currentText())
 
-        # default is restored if the text is removed
+        # removing the text removes the instruction
         self._type_instruction("  ")
-        self.assertEqual(default, w.instruction_edit.text())
+        self.assertEqual("None", w.instruction_cb.currentText())
+        self.assertEqual("", w.instruction_edit.text())
+        self.assertEqual("", w.vectorizer.method.instruction)
         self.assertEqual({}, w.instructions)
 
         # choosing Custom or leaving the editor does not recompute embeddings
@@ -191,6 +194,7 @@ class TestOWDocumentEmbedding(WidgetTest):
             self._choose_instruction(w.CUSTOM)
             w.instruction_edit.editingFinished.emit()
             on_change.assert_not_called()
+        self.assertEqual("None", w.instruction_cb.currentText())
 
     def test_instructions_of_embedders(self):
         """Each embedder has its own instruction; they are saved"""
@@ -214,7 +218,7 @@ class TestOWDocumentEmbedding(WidgetTest):
 
         widget = self.create_widget(
             OWDocumentEmbedding,
-            stored_settings={"__version__": 4,
+            stored_settings={"__version__": 5,
                              "instructions": {"nomic": "no longer supported"}}
         )
         self.assertIn("nomic", widget.instructions)
@@ -392,6 +396,34 @@ class TestOWDocumentEmbedding(WidgetTest):
             OWDocumentEmbedding, stored_settings={"__version__": 3}
         )
         self.assertEqual("sbert", widget.embedder)
+
+    def test_migrate_instruction(self):
+        """Existing workflows keep the instruction that used to be fixed"""
+        similar = "Retrieve semantically similar text"
+        for version, embedder, instruction in (
+            (4, "harrier", similar), (4, "qwen3", similar),
+            (4, "nomic", "clustering"), (4, "minilm", None),
+            (5, "harrier", ""),
+        ):
+            with self.subTest(version=version, embedder=embedder):
+                widget = self.create_widget(
+                    OWDocumentEmbedding,
+                    stored_settings={"__version__": version, "embedder": embedder}
+                )
+                self.assertEqual(embedder, widget.embedder)
+                self.assertEqual(instruction, widget.init_method().instruction)
+        # the default embedder may be missing in settings
+        widget = self.create_widget(
+            OWDocumentEmbedding, stored_settings={"__version__": 4}
+        )
+        self.assertEqual(similar, widget.init_method().instruction)
+        # a chosen instruction is kept
+        widget = self.create_widget(
+            OWDocumentEmbedding,
+            stored_settings={"__version__": 4, "embedder": "harrier",
+                             "instructions": {"harrier": "Abc"}}
+        )
+        self.assertEqual("Abc", widget.init_method().instruction)
 
 
 if __name__ == "__main__":

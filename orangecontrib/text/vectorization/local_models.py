@@ -148,6 +148,7 @@ class TransformerModel(LocalModel):
     #: Names and texts of suggested instructions, which tell the model what kind
     #: of similarity matters; the first is the default. They are chosen for
     #: symmetric tasks (clustering, classification, similarity), not retrieval.
+    #: An empty instruction means that the model gets only the document.
     #: Empty for models trained without instructions.
     Instructions: ClassVar[dict[str, str]] = {}
     #: Text with an instruction, prepended to each document
@@ -177,7 +178,7 @@ class TransformerModel(LocalModel):
     def prompt_for(cls, instruction: str | None = None) -> str:
         """Prompt with the given (or the default) instruction"""
         instruction = instruction or cls.default_instruction()
-        if instruction is None:
+        if not instruction:
             return ""
         if not cls.CustomInstructions \
                 and instruction not in cls.Instructions.values():
@@ -335,8 +336,10 @@ class TransformerModel(LocalModel):
             shutil.copyfileobj(src, f)
 
 
-#: Suggestions for models that follow instructions in natural language
+#: Suggestions for models that follow instructions in natural language. Their
+#: authors recommend instructions for queries, but not for documents.
 INSTRUCTIONS = {
+    "None": "",
     "Similar meaning": "Retrieve semantically similar text",
     "Topic": "Identify the topic or theme of the given text",
     "Associated words":

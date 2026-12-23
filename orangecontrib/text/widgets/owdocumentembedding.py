@@ -23,6 +23,7 @@ from Orange.widgets.widget import Msg, Output, OWWidget
 
 from orangecontrib.text.corpus import Corpus
 from orangecontrib.text.language import DEFAULT_LANGUAGE, LANG2ISO, LanguageModel
+from orangecontrib.text.vectorization.local_models import INSTRUCTIONS
 from orangecontrib.text.vectorization.text_embedder import (
     AGGREGATORS,
     DEFAULT_EMBEDDER,
@@ -81,7 +82,7 @@ class OWDocumentEmbedding(OWBaseVectorizer):
     icon = "icons/TextEmbedding.svg"
     priority = 300
 
-    settings_version = 4
+    settings_version = 5
 
     class Outputs(OWBaseVectorizer.Outputs):
         skipped = Output("Skipped documents", Corpus)
@@ -288,7 +289,8 @@ class OWDocumentEmbedding(OWBaseVectorizer):
         self.instruction_cb.setEnabled(self.instruction_cb.count() > 1)
         self.instruction_edit.setEnabled(custom)
         self.instruction_edit.setPlaceholderText(
-            "" if instructions else "Not used by this model"
+            "The model gets only the document"
+            if instructions else "Not used by this model"
         )
         self._show_instruction()
 
@@ -344,6 +346,8 @@ class OWDocumentEmbedding(OWBaseVectorizer):
         text = self.instruction_edit.text().strip()
         if text != self._instruction():
             self._set_instruction(text)
+        else:
+            self._show_instruction()
 
     def _update_download_marks(self):
         for row in range(self.embedders_model.rowCount()):
@@ -456,6 +460,13 @@ class OWDocumentEmbedding(OWBaseVectorizer):
             # before version 4, embedders were server-based: 0 - SBERT, 1 - fastText
             method = settings.pop("method", 0)
             settings["embedder"] = "fasttext" if method == 1 else "sbert"
+        if version is None or version < 5:
+            # before version 5, these embedders always used this instruction
+            embedder = settings.get("embedder", DEFAULT_EMBEDDER)
+            if embedder in ("harrier", "qwen3"):
+                instructions = dict(settings.get("instructions") or {})
+                instructions.setdefault(embedder, INSTRUCTIONS["Similar meaning"])
+                settings["instructions"] = instructions
 
 
 if __name__ == "__main__":

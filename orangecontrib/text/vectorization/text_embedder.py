@@ -307,7 +307,7 @@ class TextEmbedder(BaseVectorizer):
                 ("Aggregator", self.aggregator),
             )
         else:
-            if self.instruction:
-                items += (("Instruction", self.instruction),)
+            if self.instruction is not None:
+                items += (("Instruction", self.instruction or "None"),)
             items += (("Max. tokens", str(max_tokens(self.embedder))),)
         return items
