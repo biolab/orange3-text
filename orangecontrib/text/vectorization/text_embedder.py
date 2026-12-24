@@ -47,6 +47,7 @@ MODELS = {
         "description": "Very fast, English only.",
         "year": 2021, "size": "23 M", "dims": 384, "download": 46,
         "model": lm.MiniLM,
+        "english_only": True,
     },
     "potion": {
         "use": "Fastest, English",
@@ -55,6 +56,7 @@ MODELS = {
                        "collections; less accurate. English only.",
         "year": 2024, "size": "8 M", "dims": 256, "download": 16,
         "model": lm.Potion,
+        "english_only": True,
     },
     "nomic": {
         "use": "Long English documents",
@@ -62,6 +64,7 @@ MODELS = {
         "description": "Long English documents.",
         "year": 2024, "size": "137 M", "dims": 768, "download": 277,
         "model": lm.Nomic,
+        "english_only": True,
     },
     "bge-m3": {
         "use": "Established multilingual",
@@ -84,6 +87,7 @@ MODELS = {
                        "(English).",
         "year": 2023, "size": "110 M", "dims": 768, "download": 222,
         "model": lm.SPECTER2,
+        "english_only": True,
     },
     "sbert": {
         "use": "Multilingual; formerly on server",

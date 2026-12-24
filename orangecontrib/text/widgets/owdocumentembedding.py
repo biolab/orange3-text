@@ -1,7 +1,7 @@
 from typing import Any, Dict, Optional
 
 import requests
-from AnyQt.QtCore import Qt, QItemSelectionModel
+from AnyQt.QtCore import Qt, QItemSelectionModel, pyqtSignal as Signal
 from AnyQt.QtGui import QStandardItem, QStandardItemModel
 from AnyQt.QtWidgets import (
     QAbstractItemView,
@@ -9,7 +9,7 @@ from AnyQt.QtWidgets import (
     QGridLayout,
     QHeaderView,
     QLabel,
-    QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QSizePolicy,
     QStyle,
@@ -22,7 +22,13 @@ from Orange.widgets.utils.concurrent import TaskState
 from Orange.widgets.widget import Msg, Output, OWWidget
 
 from orangecontrib.text.corpus import Corpus
-from orangecontrib.text.language import DEFAULT_LANGUAGE, LANG2ISO, LanguageModel
+from orangecontrib.text.language import (
+    DEFAULT_LANGUAGE,
+    ISO2LANG,
+    LANG2ISO,
+    LanguageModel,
+    detect_language,
+)
 from orangecontrib.text.vectorization.local_models import INSTRUCTIONS
 from orangecontrib.text.vectorization.text_embedder import (
     AGGREGATORS,
@@ -73,6 +79,38 @@ class EmbeddingVectorizer(Vectorizer):
         self.n_truncated = self.method.n_truncated
 
 
+class InstructionEdit(QPlainTextEdit):
+    """Two-line editor of a single paragraph; Enter finishes editing"""
+    editingFinished = Signal()
+
+    def __init__(self):
+        super().__init__(tabChangesFocus=True)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self._fit_height()
+
+    def _fit_height(self):
+        margins = 2 * (self.frameWidth() + self.document().documentMargin())
+        self.setFixedHeight(int(2 * self.fontMetrics().lineSpacing() + margins + 2))
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._fit_height()  # font is known only after the style is applied
+
+    def text(self) -> str:
+        return " ".join(self.toPlainText().split())
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            self.editingFinished.emit()
+        else:
+            super().keyPressEvent(event)
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        if event.reason() != Qt.PopupFocusReason:  # context menu
+            self.editingFinished.emit()
+
+
 class OWDocumentEmbedding(OWBaseVectorizer):
     name = "Document Embedding"
     description = "Document embedding using pretrained models."
@@ -101,6 +139,9 @@ class OWDocumentEmbedding(OWBaseVectorizer):
             "{} documents without known words were skipped."
         )
         truncated = Msg("{} documents were truncated to {} tokens.")
+        english_only = Msg(
+            "{} is for English, but the corpus is in {}. Try E5 Small."
+        )
 
     embedder: str = Setting(default=DEFAULT_EMBEDDER)
     language: str = Setting(default=DEFAULT_LANGUAGE, schema_only=True)
@@ -122,6 +163,8 @@ class OWDocumentEmbedding(OWBaseVectorizer):
         self.cancel_button.clicked.connect(self.cancel)
         self.buttonsArea.layout().addWidget(self.cancel_button)
         self.cancel_button.setDisabled(True)
+        #: Language of the corpus, detected if the corpus does not define it
+        self.corpus_language = None
         # it should be only set when setting loaded from schema/workflow
         self.__pending_language = self.language
 
@@ -206,7 +249,7 @@ class OWDocumentEmbedding(OWBaseVectorizer):
         """
         self.instruction_cb = QComboBox()
         self.instruction_cb.activated.connect(self._on_instruction_selected)
-        self.instruction_edit = QLineEdit()
+        self.instruction_edit = InstructionEdit()
         self.instruction_edit.editingFinished.connect(self._on_instruction_edited)
         self.language_cb = gui.comboBox(
             None,
@@ -230,6 +273,8 @@ class OWDocumentEmbedding(OWBaseVectorizer):
             combo.setMinimumWidth(150)
 
         self.instruction_label = QLabel("Instruction:")
+        # align it with the combo, not with the two-line editor
+        self.instruction_label.setFixedHeight(self.instruction_cb.sizeHint().height())
         language_label = QLabel("Language:")
         aggregator_label = QLabel("Aggregator:")
         self.word_vector_controls = (
@@ -238,8 +283,8 @@ class OWDocumentEmbedding(OWBaseVectorizer):
         grid = QGridLayout()
         grid.setContentsMargins(4, 4, 4, 0)
         grid.setColumnStretch(3, 1)
-        grid.addWidget(self.instruction_label, 0, 0)
-        grid.addWidget(self.instruction_cb, 0, 1)
+        grid.addWidget(self.instruction_label, 0, 0, Qt.AlignTop)
+        grid.addWidget(self.instruction_cb, 0, 1, Qt.AlignTop)
         grid.addWidget(self.instruction_edit, 0, 2, 1, 2)
         grid.addWidget(language_label, 1, 0)
         grid.addWidget(self.language_cb, 1, 1)
@@ -312,8 +357,7 @@ class OWDocumentEmbedding(OWBaseVectorizer):
 
     def _show_instruction(self):
         text = self._instruction()
-        self.instruction_edit.setText(text or "")
-        self.instruction_edit.setCursorPosition(0)
+        self.instruction_edit.setPlainText(text or "")
         if text is None:
             tip = "This model was trained without instructions"
         else:
@@ -356,7 +400,7 @@ class OWDocumentEmbedding(OWBaseVectorizer):
             self.instruction_edit.selectAll()
 
     def _on_instruction_edited(self):
-        text = self.instruction_edit.text().strip()
+        text = self.instruction_edit.text()
         if text != self._instruction():
             self._set_instruction(text)
         else:
@@ -387,6 +431,7 @@ class OWDocumentEmbedding(OWBaseVectorizer):
         if key != self.embedder:
             self.embedder = key
             self._update_embedder_controls()
+            self._check_language()
             self.on_change()
 
     def _on_language_changed(self):
@@ -407,8 +452,20 @@ class OWDocumentEmbedding(OWBaseVectorizer):
             self.language = self.__pending_language
             self.__pending_language = None
 
+        self.corpus_language = None
+        if corpus and corpus.text_features:
+            self.corpus_language = corpus.language or detect_language(corpus)
+
         self._update_download_marks()
         super().set_data(corpus)
+        self._check_language()
+
+    def _check_language(self):
+        self.Warning.english_only.clear()
+        info = MODELS[self.embedder]
+        if info.get("english_only") and self.corpus_language not in (None, "en"):
+            language = ISO2LANG.get(self.corpus_language, self.corpus_language)
+            self.Warning.english_only(info["name"], language)
 
     def init_method(self):
         if self.aggregator not in AGGREGATORS:
@@ -425,6 +482,7 @@ class OWDocumentEmbedding(OWBaseVectorizer):
     def commit(self):
         self.Error.clear()
         self.Warning.clear()
+        self._check_language()
         self.cancel_button.setDisabled(False)
         super().commit()
 

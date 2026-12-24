@@ -3,7 +3,8 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 import requests
-from AnyQt.QtCore import QItemSelectionModel
+from AnyQt.QtCore import QItemSelectionModel, Qt
+from AnyQt.QtTest import QTest
 from Orange.widgets.tests.base import WidgetTest
 from Orange.widgets.tests.utils import simulate
 
@@ -139,7 +140,7 @@ class TestOWDocumentEmbedding(WidgetTest):
         simulate.combobox_activate_item(self.widget.instruction_cb, name)
 
     def _type_instruction(self, text):
-        self.widget.instruction_edit.setText(text)
+        self.widget.instruction_edit.setPlainText(text)
         self.widget.instruction_edit.editingFinished.emit()
 
     def test_instruction_controls(self):
@@ -309,6 +310,45 @@ class TestOWDocumentEmbedding(WidgetTest):
         self.assertEqual(5, len(self.get_output(self.widget.Outputs.corpus)))
         self.assertEqual(4, len(self.get_output(self.widget.Outputs.skipped)))
         self.assertTrue(self.widget.Warning.unsuccessful_embeddings.is_shown())
+
+    def test_language_warning(self):
+        w = self.widget
+        warning = w.Warning.english_only
+        self.select_embedder("minilm")
+        self.send_signal("Corpus", self.corpus)
+        self.wait_until_finished()
+        self.assertFalse(warning.is_shown())
+
+        slovenian = Corpus.from_file("slo-opinion-corpus")[:20]
+        self.send_signal("Corpus", slovenian)
+        self.assertTrue(warning.is_shown())
+        self.wait_until_finished()
+        self.assertTrue(warning.is_shown())
+        self.assertIn("Slovenian", str(warning))
+        self.select_embedder("e5-small")
+        self.assertFalse(warning.is_shown())
+        self.select_embedder("nomic")
+        self.assertTrue(warning.is_shown())
+
+        self.send_signal("Corpus", None)
+        self.assertFalse(warning.is_shown())
+
+        # language is detected if the corpus does not define it
+        slovenian.attributes["language"] = None
+        self.send_signal("Corpus", slovenian)
+        self.assertTrue(warning.is_shown())
+
+    def test_instruction_edit(self):
+        self.select_embedder("harrier")
+        edit = self.widget.instruction_edit
+        finished = Mock()
+        edit.editingFinished.connect(finished)
+        edit.setPlainText("Find similar\n jokes")
+        QTest.keyClick(edit, Qt.Key_Return)
+        finished.assert_called_once()
+        self.assertEqual(
+            "Find similar jokes", self.widget.init_method().instruction
+        )
 
     def test_truncated(self):
         self.send_signal("Corpus", self.larger_corpus)

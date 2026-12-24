@@ -17,7 +17,7 @@ Embeds documents from input corpus into vector space.
 
 ![](images/Document-Embedding-stamped.png)
 
-1. Embedders. The table lists the available models with the year of their publication, size (number of parameters), the number of dimensions of embeddings, and the number of tokens to which documents are truncated. A check mark denotes models that are already downloaded. Hover over a model for a description of its intended use.
+1. Embedders. The table lists the available models with the year of their publication, size (number of parameters), the number of dimensions of embeddings, and the number of tokens to which documents are truncated. A check mark denotes models that are already downloaded. Hover over a model for a description of its intended use. The widget shows a warning if a model intended for English is used on a corpus in another language.
 2. Settings of particular embedders; those that the selected embedder does not use are disabled.
     - *Instruction* tells the model what kind of similarity matters (see [below](#instructions)).
     - For fastText and Numberbatch, select the *Language* of the model and the *Aggregator*, the operation that aggregates word embeddings into a single document vector.
