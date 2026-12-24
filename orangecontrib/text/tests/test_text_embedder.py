@@ -252,6 +252,20 @@ class TestNumpyTransformers(unittest.TestCase):
             np.testing.assert_allclose(hidden[0, -1], expected, atol=2e-3)
 
 
+class TestMatmul(unittest.TestCase):
+    def test_matmul_transposed(self):
+        rng = np.random.default_rng(0)
+        a, b = (rng.normal(size=s).astype(np.float32) for s in ((40, 7), (9, 7)))
+        for sgemm in (nt._sgemm, None):
+            with patch.object(nt, "_sgemm", sgemm):
+                for x, y in ((a, b), (a[::2], b[::-1]), (a[:0], b),
+                             (np.asfortranarray(a), np.asfortranarray(b))):
+                    result = nt.matmul_transposed(x, y)
+                    np.testing.assert_allclose(result, x @ y.T, atol=1e-5)
+                    self.assertEqual(np.float32, result.dtype)
+                self.assertRaises(ValueError, nt.matmul_transposed, a, b[:, 1:])
+
+
 class TestNumberbatchModel(TempHubMixin, unittest.TestCase):
     def test_convert_from_source(self):
         def line(uri, value):

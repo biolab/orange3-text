@@ -5,10 +5,16 @@ Networks take a batch of documents with the same number of tokens, so they
 need neither padding nor attention masks, and return the last hidden states of
 tokens. Weights are named as in the original PyTorch models. Most time is spent
 in matrix multiplication, which NumPy delegates to BLAS and which releases the
-GIL, so batches can be processed in parallel threads.
+GIL, so batches can be processed in parallel threads. On Apple silicon, BLAS of
+macOS (Accelerate) is called directly since it is much faster than OpenBLAS,
+which NumPy uses if installed from conda-forge.
 """
 from __future__ import annotations
 
+import ctypes
+import platform
+import sys
+from ctypes import c_float, c_int, c_void_p
 from typing import Callable, Mapping
 
 import numpy as np
@@ -16,6 +22,43 @@ from scipy.special import erf, expit
 
 #: Attention is computed for this many tokens at once to limit memory use
 ATTENTION_BLOCK = 256
+
+
+def _accelerate_sgemm() -> Callable | None:
+    """Matrix multiplication from Accelerate; None if not on Apple silicon"""
+    if sys.platform != "darwin" or platform.machine() != "arm64":
+        return None
+    try:
+        sgemm = ctypes.CDLL(
+            "/System/Library/Frameworks/Accelerate.framework/Accelerate"
+        ).cblas_sgemm
+    except (OSError, AttributeError):
+        return None
+    sgemm.restype = None
+    sgemm.argtypes = [
+        c_int, c_int, c_int, c_int, c_int, c_int, c_float,
+        c_void_p, c_int, c_void_p, c_int, c_float, c_void_p, c_int
+    ]
+    return sgemm
+
+
+_sgemm = _accelerate_sgemm()
+
+
+def matmul_transposed(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Return a @ b.T for two-dimensional float32 arrays"""
+    if _sgemm is None or not a.size or not b.size:
+        return a @ b.T
+    if a.shape[1] != b.shape[1]:
+        raise ValueError(f"shapes do not match: {a.shape}, {b.shape}")
+    a = np.ascontiguousarray(a, dtype=np.float32)
+    b = np.ascontiguousarray(b, dtype=np.float32)
+    (n, k), m = a.shape, len(b)
+    out = np.empty((n, m), dtype=np.float32)
+    row_major, no_trans, trans = 101, 111, 112
+    _sgemm(row_major, no_trans, trans, n, m, k, 1, a.ctypes.data, k,
+           b.ctypes.data, k, 0, out.ctypes.data, m)
+    return out
 
 
 def _activation(gate: Callable) -> Callable:
@@ -144,7 +187,7 @@ class Network:
         )
 
     def _linear(self, x, name):
-        x = x @ self.weights[f"{name}.weight"].T
+        x = matmul_transposed(x, self.weights[f"{name}.weight"])
         bias = self.weights.get(f"{name}.bias")
         if bias is not None:
             x += bias
