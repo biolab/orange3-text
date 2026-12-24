@@ -158,8 +158,8 @@ class TransformerModel(LocalModel):
     CustomInstructions: ClassVar[bool] = False
     #: Documents are truncated to this number of tokens (prompt included);
     #: for long-context models it is below the model's limit to bound time
-    #: and memory on CPU
-    MaxTokens: ClassVar[int]
+    #: and memory on CPU; None if there is no limit
+    MaxTokens: ClassVar[int | None]
 
     #: Batches are limited by the number of tokens and documents
     BatchTokens = 2048
@@ -209,7 +209,10 @@ class TransformerModel(LocalModel):
 
             tokenizer = Tokenizer.from_file(cached_path(self.tokenizer_filename))
             tokenizer.no_padding()
-            tokenizer.enable_truncation(max_length=self.MaxTokens)
+            if self.MaxTokens is None:
+                tokenizer.no_truncation()
+            else:
+                tokenizer.enable_truncation(max_length=self.MaxTokens)
             self._tokenizer = tokenizer
         return self._tokenizer
 
@@ -448,35 +451,48 @@ class SBERT(TransformerModel):
     MaxTokens = 128  # as on the server
 
 
-class EmbeddingGemma(TransformerModel):
+class Potion(TransformerModel):
     """
-    Google's EmbeddingGemma. Use and distribution of the model are subject to
-    the Gemma Terms of Use (https://ai.google.dev/gemma/terms).
+    Static embeddings of tokens (Model2Vec), distilled from a transformer. An
+    embedding is a normalized mean of vectors of tokens, without any network.
     """
-    name = "embeddinggemma-300m"
-    HFSource = "google/embeddinggemma-300m"
-    Network = nt.EmbeddingGemma
-    NetworkArgs = {"heads": 3, "kv_heads": 1}
+    name = "potion-base-8M"
+    HFSource = "minishlab/potion-base-8M"
+    Network = nt.StaticEmbeddings
+    NetworkArgs = {}
     Pooling = "mean"
-    Instructions = {
-        "Document": "title: none | text",
-        "Similar meaning": "task: sentence similarity | query",
-        "Clustering": "task: clustering | query",
-        "Classification": "task: classification | query",
-    }
-    PromptTemplate = "{}: "
-    MaxTokens = 2048
+    MaxTokens = None
 
     @classmethod
     def _source_weights(cls) -> dict:
+        from huggingface_hub import hf_hub_download
+        from tokenizers import Tokenizer
+
+        tokenizer = Tokenizer.from_file(hf_hub_download(cls.HFSource, "tokenizer.json"))
         weights = super()._source_weights()
-        # two linear layers without activations are the same as one
-        first, second = (
-            cls._hf_weights(cls.HFSource, f"{d}/model.safetensors")["linear.weight"]
-            for d in ("2_Dense", "3_Dense")
-        )
-        weights["projection.weight"] = second.float() @ first.float()
+        # The original model skips these tokens. Since embeddings are
+        # normalized, using zero vectors gives the same result.
+        for token in ("[UNK]", "[CLS]", "[SEP]"):
+            weights["embeddings"][tokenizer.token_to_id(token)] = 0
         return weights
+
+    def convert_from_hf(self):
+        from tokenizers import Tokenizer
+        from tokenizers.processors import TemplateProcessing
+
+        super().convert_from_hf()
+        # The original tokenizer adds [CLS] and [SEP] with their ids from
+        # another vocabulary, which here belong to ordinary tokens
+        path = cached_path(self.tokenizer_filename)
+        tokenizer = Tokenizer.from_file(path)
+        tokenizer.post_processor = TemplateProcessing(
+            single="[CLS] $A [SEP]",
+            special_tokens=[
+                (token, tokenizer.token_to_id(token)) for token in ("[CLS]", "[SEP]")
+            ],
+        )
+        with atomic_update(path, "w", encoding="utf-8") as f:
+            f.write(tokenizer.to_str())
 
 
 class WordVectors(LocalModel):

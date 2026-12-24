@@ -140,6 +140,25 @@ class TestTransformerModel(TempHubMixin, unittest.TestCase):
             network = model._load_network()
         self.assertEqual((2, 3, 8), network(np.array([[1, 2, 3], [4, 5, 6]])).shape)
 
+    def test_static_embeddings(self):
+        from tokenizers import Tokenizer, models, pre_tokenizers
+
+        model = lm.Potion()
+        words = {"[UNK]": 0, "cat": 1, "dog": 2}
+        tokenizer = Tokenizer(models.WordLevel(words, unk_token="[UNK]"))
+        tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+        tokenizer.save(lm.cached_path(model.tokenizer_filename))
+        np.savez(lm.cached_path(model.model_filename),
+                 embeddings=np.array([[0, 0], [2, 0], [0, 2]], dtype=np.float16))
+        texts = ["cat " * 5000, "dog abc cat", "abc"]
+        with patch("Orange.misc.utils.embedder_utils.EmbedderCache") as cache:
+            cache.return_value.get_cached_result_or_none.return_value = None
+            embs, truncated = model.embed(texts)
+        np.testing.assert_almost_equal(
+            embs, [[1, 0], [.5 ** .5, .5 ** .5], [0, 0]]
+        )
+        self.assertFalse(truncated.any())
+
     def test_cache_key(self):
         model = lm.E5Small()
         self.assertNotEqual(model.cache_key("a"), lm.MiniLM().cache_key("b"))
@@ -177,20 +196,17 @@ class TestNumpyTransformers(unittest.TestCase):
     def test_attention(self):
         rng = np.random.default_rng(0)
         q, k, v = rng.normal(size=(3, 2, 3, 10, 4)).astype(np.float32)
-        for causal, window in ((False, None), (True, None), (False, 3)):
+        for causal in (False, True):
             scores = np.einsum("dhqi,dhki->dhqk", q, k) / 2
             if causal:
                 scores[..., np.triu(np.ones((10, 10), bool), 1)] = -np.inf
-            if window:
-                far = np.abs(np.subtract.outer(range(10), range(10))) >= window
-                scores[..., far] = -np.inf
             scores = np.exp(scores)
             scores /= scores.sum(axis=-1, keepdims=True)
             expected = np.einsum("dhqk,dhki->dqhi", scores, v).reshape(20, 12)
             for block in (3, 5, 256):  # results do not depend on blocks
                 with patch.object(nt, "ATTENTION_BLOCK", block):
                     np.testing.assert_allclose(
-                        nt.attention(q, k, v, causal, window), expected, atol=1e-5
+                        nt.attention(q, k, v, causal), expected, atol=1e-5
                     )
 
     def test_networks(self):
@@ -212,27 +228,6 @@ class TestNumpyTransformers(unittest.TestCase):
             np.testing.assert_allclose(
                 network(ids[:, :4]), network(ids)[:, :4], atol=1e-4
             )
-
-    def test_embedding_gemma(self):
-        weights = random_weights(
-            {**DECODER_SHAPES, "projection.weight": (8, 8)}
-        )
-        args = {"heads": 4, "kv_heads": 2}
-        ids = np.arange(6)[None]
-        changed = np.array([[0, 1, 2, 3, 4, 9]])
-
-        def affected(window, step):
-            """Tokens affected by the change of the last one"""
-            with patch.multiple(
-                nt.EmbeddingGemma, Window=window, GlobalAttentionStep=step
-            ):
-                network = nt.EmbeddingGemma(weights, **args)
-                return ~np.isclose(network(ids), network(changed)).all(axis=2)[0]
-
-        # with two local layers, changes propagate for one token per layer
-        np.testing.assert_equal([0, 0, 0, 1, 1, 1], affected(2, 6))
-        # the second layer is global
-        np.testing.assert_equal([1] * 6, affected(2, 2))
 
     def test_values(self):
         """
@@ -457,6 +452,9 @@ class TestTextEmbedder(TempHubMixin, unittest.TestCase):
              ("Instruction", "None"),
              ("Max. tokens", "2048")),
             TextEmbedder("harrier").report(),
+        )
+        self.assertEqual(
+            (("Embedder", "Potion 8M"),), TextEmbedder("potion").report()
         )
         self.assertEqual(
             "Slovenian", dict(TextEmbedder("fasttext", "sl").report())["Language"]

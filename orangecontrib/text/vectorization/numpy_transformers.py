@@ -112,13 +112,10 @@ def rotate(x, cos, sin):
     return np.concatenate([a * cos - b * sin, b * cos + a * sin], axis=-1)
 
 
-def attention(q, k, v, causal=False, window=None):
+def attention(q, k, v, causal=False):
     """
     Scaled dot-product attention. Arguments have shape (documents, heads,
     tokens, dim); the result has shape (documents * tokens, heads * dim).
-
-    Tokens attend to all tokens, to preceding tokens (`causal`) or to tokens
-    whose distance is below `window`.
     """
     docs, heads, length, dim = q.shape
     out = np.empty((docs, length, heads, dim), dtype=np.float32)
@@ -126,20 +123,15 @@ def attention(q, k, v, causal=False, window=None):
     k = k.swapaxes(-1, -2)
     for start in range(0, length, ATTENTION_BLOCK):
         end = min(start + ATTENTION_BLOCK, length)
-        first, last = 0, end if causal else length
-        if window is not None:
-            first, last = max(0, start - window + 1), min(last, end + window - 1)
-        scores = q[:, :, start:end] @ k[..., first:last]
+        seen = end if causal else length
+        scores = q[:, :, start:end] @ k[..., :seen]
         if causal:
             future = np.triu(np.ones((end - start, end - start), dtype=bool), 1)
-            scores[..., start - first:][..., future] = -np.inf
-        if window is not None:
-            distances = np.arange(start, end)[:, None] - np.arange(first, last)
-            scores[..., np.abs(distances) >= window] = -np.inf
+            scores[..., start:][..., future] = -np.inf
         scores -= scores.max(axis=-1, keepdims=True)
         np.exp(scores, out=scores)
         scores /= scores.sum(axis=-1, keepdims=True)
-        out[:, start:end] = (scores @ v[:, :, first:last]).swapaxes(1, 2)
+        out[:, start:end] = (scores @ v[:, :, :seen]).swapaxes(1, 2)
     return out.reshape(docs * length, heads * dim)
 
 
@@ -237,6 +229,18 @@ class Bert(Network):
         return x
 
 
+class StaticEmbeddings(Network):
+    """Token embeddings that do not depend on other tokens"""
+
+    Embeddings = "embeddings"
+
+    def __init__(self, weights):
+        super().__init__(weights, heads=0)
+
+    def _forward(self, x, docs, length):
+        return x
+
+
 class NomicBert(Network):
     """BERT with rotary position embeddings and gated feed-forward layers"""
 
@@ -283,21 +287,13 @@ class Qwen3(Network):
         """Normalization of the output of a block, before it is added to x"""
         return x
 
-    def _attention_args(self, layer: int) -> tuple[float, dict]:
-        """Base of rotary embedding and arguments of attention for a layer"""
-        return self.theta, {"causal": True}
-
     def _forward(self, x, docs, length):
         repeats = self.heads // self.kv_heads
         dim = self.weights["layers.0.self_attn.q_norm.weight"].size
-        rotaries = {}
+        rot = rotary(length, dim, self.theta)
         for i in range(self._n_layers("layers")):
             layer = f"layers.{i}"
             attn, mlp = f"{layer}.self_attn", f"{layer}.mlp"
-            theta, args = self._attention_args(i)
-            if theta not in rotaries:
-                rotaries[theta] = rotary(length, dim, theta)
-            rot = rotaries[theta]
             y = self._norm(x, f"{layer}.input_layernorm")
             q = self._split_heads(self._linear(y, f"{attn}.q_proj"), docs, self.heads)
             k, v = (
@@ -308,7 +304,7 @@ class Qwen3(Network):
             )
             q = rotate(self._norm(q, f"{attn}.q_norm"), *rot)
             k = rotate(self._norm(k, f"{attn}.k_norm"), *rot)
-            y = attention(q, k.repeat(repeats, 1), v.repeat(repeats, 1), **args)
+            y = attention(q, k.repeat(repeats, 1), v.repeat(repeats, 1), causal=True)
             y = self._linear(y, f"{attn}.o_proj")
             x += self._post_norm(y, f"{layer}.post_attention_layernorm")
             y = self._norm(x, f"{layer}.{self.FeedForwardNorm}")
@@ -340,23 +336,3 @@ class Gemma3(Qwen3):
     def _forward(self, x, docs, length):
         x *= np.float32(x.shape[-1] ** 0.5)
         return super()._forward(x, docs, length)
-
-
-class EmbeddingGemma(Gemma3):
-    """
-    Gemma 3 with bidirectional attention, which is local in all but every
-    sixth layer, and a linear projection of the last hidden states
-    """
-
-    #: Local attention is limited to tokens whose distance is below this
-    Window = 257
-    LocalTheta = 10_000
-    GlobalAttentionStep = 6
-
-    def _attention_args(self, layer):
-        if (layer + 1) % self.GlobalAttentionStep == 0:
-            return self.theta, {}
-        return self.LocalTheta, {"window": self.Window}
-
-    def _forward(self, x, docs, length):
-        return self._linear(super()._forward(x, docs, length), "projection")

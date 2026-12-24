@@ -147,7 +147,7 @@ class TestOWDocumentEmbedding(WidgetTest):
         combo, edit = w.instruction_cb, w.instruction_edit
         for key, n_items, choice, custom in (
             ("harrier", 5, True, True), ("qwen3", 5, True, True),
-            ("nomic", 2, True, False), ("embeddinggemma", 4, True, False),
+            ("nomic", 2, True, False), ("potion", 0, False, False),
             ("numberbatch", 0, False, False), ("e5-small", 1, False, False),
             ("bge-m3", 0, False, False), ("fasttext", 0, False, False),
         ):
@@ -163,6 +163,7 @@ class TestOWDocumentEmbedding(WidgetTest):
 
     def test_instruction(self):
         w = self.widget
+        self.select_embedder("harrier")
         self.send_signal("Corpus", self.corpus)
         self.wait_until_finished()
         self.assertEqual("None", w.instruction_cb.currentText())
@@ -202,6 +203,7 @@ class TestOWDocumentEmbedding(WidgetTest):
 
     def test_custom_instruction_is_remembered(self):
         w = self.widget
+        self.select_embedder("harrier")
         self._type_instruction("Find similar jokes")
         self._choose_instruction("Topic")
         self.select_embedder("qwen3")
@@ -232,6 +234,7 @@ class TestOWDocumentEmbedding(WidgetTest):
 
     def test_instructions_of_embedders(self):
         """Each embedder has its own instruction; they are saved"""
+        self.select_embedder("harrier")
         self._type_instruction("Find similar jokes")
         self.select_embedder("nomic")
         self.assertEqual("clustering", self.widget.instruction_edit.text())
@@ -446,10 +449,11 @@ class TestOWDocumentEmbedding(WidgetTest):
                 )
                 self.assertEqual(embedder, widget.embedder)
                 self.assertEqual(instruction, widget.init_method().instruction)
-        # the default embedder may be missing in settings
+        # the former default embedder may be missing in settings
         widget = self.create_widget(
             OWDocumentEmbedding, stored_settings={"__version__": 4}
         )
+        self.assertEqual("harrier", widget.embedder)
         self.assertEqual(similar, widget.init_method().instruction)
         # a chosen instruction is kept
         widget = self.create_widget(

@@ -26,6 +26,13 @@ FASTTEXT_LANGUAGES = [
 #: shown in the table, "description" its tooltip; "size" is the number of
 #: parameters, "download" the approximate download size in MB
 MODELS = {
+    "e5-small": {
+        "use": "Fast, multilingual",
+        "name": "E5 Small",
+        "description": "Fast multilingual embedder.",
+        "year": 2023, "size": "118 M", "dims": 384, "download": 254,
+        "model": lm.E5Small,
+    },
     "harrier": {
         "use": "General purpose, multilingual",
         "name": "Harrier 270M",
@@ -41,12 +48,13 @@ MODELS = {
         "year": 2021, "size": "23 M", "dims": 384, "download": 46,
         "model": lm.MiniLM,
     },
-    "e5-small": {
-        "use": "Fast, multilingual",
-        "name": "E5 Small",
-        "description": "Fast multilingual embedder.",
-        "year": 2023, "size": "118 M", "dims": 384, "download": 254,
-        "model": lm.E5Small,
+    "potion": {
+        "use": "Fastest, English",
+        "name": "Potion 8M",
+        "description": "By far the fastest and smallest, suitable for large "
+                       "collections; less accurate. English only.",
+        "year": 2024, "size": "8 M", "dims": 256, "download": 16,
+        "model": lm.Potion,
     },
     "nomic": {
         "use": "Long English documents",
@@ -68,15 +76,6 @@ MODELS = {
         "description": "High-accuracy multilingual embedder; slowest.",
         "year": 2025, "size": "596 M", "dims": 1024, "download": 1208,
         "model": lm.Qwen3,
-    },
-    "embeddinggemma": {
-        "use": "General purpose, multilingual; slower",
-        "name": "EmbeddingGemma",
-        "description": "General-purpose multilingual embedder from Google "
-                       "(over 100 languages); subject to the Gemma Terms of "
-                       "Use, ai.google.dev/gemma/terms.",
-        "year": 2025, "size": "303 M", "dims": 768, "download": 640,
-        "model": lm.EmbeddingGemma,
     },
     "specter2": {
         "use": "Scientific titles and abstracts",
@@ -111,7 +110,7 @@ MODELS = {
         "model": lm.NumberbatchModel,
     },
 }
-DEFAULT_EMBEDDER = "harrier"
+DEFAULT_EMBEDDER = "e5-small"
 
 
 def uses_word_vectors(embedder: str) -> bool:
@@ -209,7 +208,7 @@ class TextEmbedder(BaseVectorizer):
     Embeds documents with a local model from `MODELS`.
 
     Transformer models embed document texts, truncated to the model's
-    `MaxTokens` (see `n_truncated` after the transformation), and return
+    `MaxTokens`, if any (see `n_truncated` after the transformation), and return
     L2-normalized embeddings. fastText and Numberbatch aggregate vectors of the
     corpus's tokens (`corpus.ngrams`) for the given language (default: corpus language).
 
@@ -335,5 +334,7 @@ class TextEmbedder(BaseVectorizer):
         else:
             if self.instruction is not None:
                 items += (("Instruction", self.instruction or "None"),)
-            items += (("Max. tokens", str(max_tokens(self.embedder))),)
+            tokens = max_tokens(self.embedder)
+            if tokens is not None:
+                items += (("Max. tokens", str(tokens)),)
         return items

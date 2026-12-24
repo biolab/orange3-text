@@ -30,19 +30,21 @@ Embedders
 
 | Embedder | Recommended use |
 | --- | --- |
-| [Harrier 270M](https://huggingface.co/microsoft/harrier-oss-v1-270m) (default) | General-purpose multilingual embedder (94 languages, including Slovenian). |
+| [E5 Small](https://huggingface.co/intfloat/multilingual-e5-small) (default) | Fast multilingual embedder. |
+| [Harrier 270M](https://huggingface.co/microsoft/harrier-oss-v1-270m) | General-purpose multilingual embedder (94 languages, including Slovenian). |
 | [MiniLM L6](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) | Very fast, English only. |
-| [E5 Small](https://huggingface.co/intfloat/multilingual-e5-small) | Fast multilingual embedder. |
+| [Potion 8M](https://huggingface.co/minishlab/potion-base-8M) | By far the fastest and smallest, suitable for large collections; less accurate. English only. |
 | [Nomic Embed v1.5](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5) | Long English documents. |
 | [BGE-M3](https://huggingface.co/BAAI/bge-m3) | Established multilingual embedder. |
 | [Qwen3 0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) | High-accuracy multilingual embedder; the slowest. |
-| [EmbeddingGemma](https://huggingface.co/google/embeddinggemma-300m) | General-purpose multilingual embedder from Google (over 100 languages). Its use is subject to the [Gemma Terms of Use](https://ai.google.dev/gemma/terms). |
 | [SPECTER2](https://huggingface.co/allenai/specter2) | Scientific publications: titles and abstracts (English). |
 | [Multilingual SBERT](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2) | Multilingual sentence embedder; the model formerly computed on a server. |
 | [fastText](https://fasttext.cc/docs/en/crawl-vectors.html) | Aggregated word vectors of preprocessed tokens. |
 | [Numberbatch](https://github.com/commonsense/conceptnet-numberbatch) | Aggregated word vectors that include knowledge from ConceptNet; good for finding related words. |
 
-All embedders except fastText and Numberbatch embed the document text, which is truncated to the number of tokens given in the table; the widget shows a warning with the number of truncated documents. Embeddings are normalized to unit length.
+All embedders except fastText and Numberbatch embed the document text, which is truncated to the number of tokens given in the table (if any); the widget shows a warning with the number of truncated documents. Embeddings are normalized to unit length.
+
+**Potion** averages stored vectors of word pieces instead of running a neural network, so it embeds thousands of documents in seconds. It uses the whole text, but it ignores the order of words.
 
 **fastText** embeds n-grams (tokens), usually produced by the [Preprocess Text](preprocesstext.md) widget. One can see tokens in the [Corpus Viewer](corpusviewer.md) widget by selecting *Show tokens and tags* or in [Word Cloud](wordcloud.md). Each token is embedded with Common Crawl word vectors (E. Grave et al., 2018) and the aggregator combines the vectors into a document vector. The widget uses the 200,000 most frequent words of each language; other tokens are ignored, so fastText will give the best results if the corpus is preprocessed so that n-grams are words.
 
@@ -62,7 +64,6 @@ The instruction affects which documents are similar. It may help when grouping d
 | --- | --- |
 | Harrier, Qwen3 | None (default) or any. Choose *Similar meaning*, *Topic* or *Associated words*, or write your own, preferably in English. |
 | Nomic Embed | *Clustering* or *Classification*. |
-| EmbeddingGemma | *Document* (default), *Similar meaning*, *Clustering* or *Classification*. |
 | E5 Small | Always uses *query*, which its authors recommend for comparing texts. |
 | Others | None; they were trained without instructions. |
 
@@ -73,7 +74,7 @@ Embeddings computed with different instructions are not comparable. To embed new
 Examples
 --------
 
-In first example, we will inspect how the widget works. Load *book-excerpts.tab* using [Corpus](corpus-widget.md) widget and connect it to **Document Embedding**. Check the output data by connecting **Document Embedding** to **Data Table**. We see additional features that the widget has appended (640 for the default embedder).
+In first example, we will inspect how the widget works. Load *book-excerpts.tab* using [Corpus](corpus-widget.md) widget and connect it to **Document Embedding**. Check the output data by connecting **Document Embedding** to **Data Table**. We see additional features that the widget has appended (384 for the default embedder).
 
 ![](images/Document-Embedding-Example1.png)
 

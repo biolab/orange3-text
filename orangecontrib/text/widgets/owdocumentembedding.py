@@ -78,7 +78,7 @@ class OWDocumentEmbedding(OWBaseVectorizer):
     description = "Document embedding using pretrained models."
     keywords = (
         "embedding, document embedding, text embedding, fasttext, bert, sbert, "
-        "harrier, minilm, e5, nomic, bge, qwen, specter"
+        "harrier, minilm, e5, nomic, bge, qwen, specter, potion, numberbatch"
     )
     icon = "icons/TextEmbedding.svg"
     priority = 300
@@ -475,7 +475,7 @@ class OWDocumentEmbedding(OWBaseVectorizer):
             settings["embedder"] = "fasttext" if method == 1 else "sbert"
         if version is None or version < 5:
             # before version 5, these embedders always used this instruction
-            embedder = settings.get("embedder", DEFAULT_EMBEDDER)
+            embedder = settings.setdefault("embedder", "harrier")  # former default
             if embedder in ("harrier", "qwen3"):
                 instructions = dict(settings.get("instructions") or {})
                 instructions.setdefault(embedder, INSTRUCTIONS["Similar meaning"])
