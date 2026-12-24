@@ -70,6 +70,7 @@ class EmbeddingVectorizer(Vectorizer):
             finally:
                 task_state.set_status("")
                 task_state.set_progress_value(0)
+            task_state.set_partial_result(None)  # mark the model as downloaded
         super().run(hidden, task_state)
 
     def _transform(self, callback):
@@ -520,6 +521,9 @@ class OWDocumentEmbedding(OWBaseVectorizer):
         self._check_language()
         self.cancel_button.setDisabled(False)
         super().commit()
+
+    def on_partial_result(self, _):
+        self._update_download_marks()
 
     def on_done(self, result):
         self.cancel_button.setDisabled(True)

@@ -1,4 +1,5 @@
 import unittest
+from threading import Event
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -278,6 +279,33 @@ class TestOWDocumentEmbedding(WidgetTest):
         # the widget downloads with progress
         self.assertIn("progress_callback", FakeModel.download.call_args_list[0][1])
         self.assertIsNotNone(self.get_output(self.widget.Outputs.corpus))
+
+    def test_download_mark_while_embedding(self):
+        def download(**_):
+            FakeModel.cached = True
+
+        proceed = Event()
+
+        def embed(*_):
+            proceed.wait(10)
+            raise ValueError
+
+        def mark():
+            row = self.widget._row_of(self.widget.embedder)
+            return self.widget.embedders_model.item(row, DOWNLOADED_COLUMN).text()
+
+        FakeModel.cached = False
+        FakeModel.download = Mock(side_effect=download)
+        self.widget._update_download_marks()
+        self.assertEqual("", mark())
+        with patch.object(FakeModel, "embed", embed):
+            try:
+                self.send_signal("Corpus", self.corpus)
+                self.process_events(lambda: mark() == "✓", timeout=5000)
+                self.assertIsNotNone(self.widget.task)  # still embedding
+            finally:
+                proceed.set()
+            self.wait_until_finished()
 
     def test_connection_error(self):
         FakeModel.cached = False
