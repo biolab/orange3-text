@@ -4,7 +4,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 import requests
-from AnyQt.QtCore import QItemSelectionModel, Qt
+from AnyQt.QtCore import QItemSelectionModel, QPoint, Qt
 from AnyQt.QtTest import QTest
 from Orange.widgets.tests.base import WidgetTest
 from Orange.widgets.tests.utils import simulate
@@ -16,10 +16,13 @@ from orangecontrib.text.vectorization.text_embedder import (
     FASTTEXT_LANGUAGES,
     MODELS,
     TextEmbedder,
+    max_tokens,
     uses_word_vectors,
 )
 from orangecontrib.text.widgets.owdocumentembedding import (
     DOWNLOADED_COLUMN,
+    MODEL_COLUMN,
+    KeyRole,
     OWDocumentEmbedding,
 )
 
@@ -65,7 +68,9 @@ class TestOWDocumentEmbedding(WidgetTest):
         widget = widget or self.widget
         row = widget._row_of(key)
         widget.embedders_view.selectionModel().select(
-            widget.embedders_model.index(row, 0),
+            widget.embedders_proxy.mapFromSource(
+                widget.embedders_model.index(row, 0)
+            ),
             QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows,
         )
 
@@ -124,6 +129,52 @@ class TestOWDocumentEmbedding(WidgetTest):
         self.assertEqual("fasttext", self.widget.embedder)
         rows = self.widget.embedders_view.selectionModel().selectedRows()
         self.assertEqual(self.widget._row_of("fasttext"), rows[0].row())
+
+    def test_sorting(self):
+        w = self.widget
+        proxy, header = w.embedders_proxy, w.embedders_view.horizontalHeader()
+        w.embedders_view.resize(1500, 500)
+        w.embedders_view.grab()  # lays out the header, so it can be clicked
+
+        def click(column):
+            x = header.sectionViewportPosition(column) + 5
+            QTest.mouseClick(
+                header.viewport(), Qt.LeftButton,
+                pos=QPoint(x, header.height() // 2)
+            )
+            return [proxy.index(row, 0).data(KeyRole)
+                    for row in range(proxy.rowCount())]
+
+        def by(field):
+            return [MODELS[key][field] for key in order]
+
+        with patch.object(w, "on_change") as on_change:
+            order = click(4)
+            self.assertEqual(sorted(by("download")), by("download"))
+            order = click(4)
+            self.assertEqual(sorted(by("download"), reverse=True), by("download"))
+            order = click(3)
+            sizes = [int(size.split()[0]) for size in by("size")]
+            self.assertEqual(sorted(sizes), sizes)
+            order = click(MODEL_COLUMN)
+            self.assertEqual(sorted(by("name"), key=str.lower), by("name"))
+            order = click(6)  # word vectors and Potion have no limit
+            tokens = [max_tokens(key) or np.inf for key in order]
+            self.assertEqual(sorted(tokens), tokens)
+
+            # sorting keeps the selected model and does not trigger embedding
+            on_change.assert_not_called()
+            row, = w.embedders_view.selectionModel().selectedRows()
+            self.assertEqual(DEFAULT_EMBEDDER, row.data(KeyRole))
+
+            # selecting in a sorted table chooses the visible model
+            w.embedders_view.selectRow(2)
+            self.assertEqual(order[2], w.embedder)
+
+            if hasattr(header, "setSortIndicatorClearable"):
+                click(6)
+                self.assertEqual(list(MODELS), click(6))  # the original order
+                self.assertEqual(order[2], w.embedder)
 
     def test_constant_size(self):
         sizes = set()

@@ -1,7 +1,9 @@
 from typing import Any, Dict, Optional
 
 import requests
-from AnyQt.QtCore import Qt, QItemSelectionModel, pyqtSignal as Signal
+from AnyQt.QtCore import (
+    Qt, QItemSelectionModel, QSortFilterProxyModel, pyqtSignal as Signal
+)
 from AnyQt.QtGui import QStandardItem, QStandardItemModel
 from AnyQt.QtWidgets import (
     QAbstractItemView,
@@ -48,6 +50,7 @@ from orangecontrib.text.widgets.utils.owbasevectorizer import (
 LANGUAGES = FASTTEXT_LANGUAGES
 
 KeyRole = Qt.UserRole + 1
+SortRole = Qt.UserRole + 2
 DOWNLOADED_COLUMN, MODEL_COLUMN = 0, 1
 
 
@@ -204,6 +207,13 @@ class OWDocumentEmbedding(OWBaseVectorizer):
                 QStandardItem(info["use"]),
             ]
             row[0].setData(key, KeyRole)
+            sort_values = [
+                1, info["name"], info["year"], float(info["size"].split()[0]),
+                info["download"], info["dims"], float(tokens or "inf"),
+                info["use"],
+            ]
+            for item, value in zip(row, sort_values):
+                item.setData(value, SortRole)
             for item in row:
                 item.setEditable(False)
                 item.setToolTip(info["description"])
@@ -221,13 +231,22 @@ class OWDocumentEmbedding(OWBaseVectorizer):
             wordWrap=False,
             horizontalScrollBarPolicy=Qt.ScrollBarAlwaysOff,
         )
-        view.setModel(self.embedders_model)
+        # a proxy can restore the original order, a sorted model can not
+        self.embedders_proxy = QSortFilterProxyModel(
+            self, sortRole=SortRole, sortCaseSensitivity=Qt.CaseInsensitive
+        )
+        self.embedders_proxy.setSourceModel(self.embedders_model)
+        view.setModel(self.embedders_proxy)
         view.verticalHeader().hide()
         view.verticalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         header = view.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeToContents)
         header.setSectionResizeMode(MODEL_COLUMN, QHeaderView.Stretch)
         header.setHighlightSections(False)
+        header.setSortIndicator(-1, Qt.AscendingOrder)
+        if hasattr(header, "setSortIndicatorClearable"):  # Qt >= 6.1
+            header.setSortIndicatorClearable(True)
+        view.setSortingEnabled(True)
         view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         layout.addWidget(view)
 
@@ -325,7 +344,9 @@ class OWDocumentEmbedding(OWBaseVectorizer):
         return 0
 
     def _select_embedder_row(self):
-        index = self.embedders_model.index(self._row_of(self.embedder), 0)
+        index = self.embedders_proxy.mapFromSource(
+            self.embedders_model.index(self._row_of(self.embedder), 0)
+        )
         self.embedders_view.selectionModel().select(
             index,
             QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows,
@@ -452,6 +473,7 @@ class OWDocumentEmbedding(OWBaseVectorizer):
                 cached = False
             item = self.embedders_model.item(row, DOWNLOADED_COLUMN)
             item.setText("✓" if cached else "")
+            item.setData(0 if cached else 1, SortRole)  # downloaded first
             size = MODELS[key]["download"]
             item.setToolTip(
                 "Downloaded" if cached

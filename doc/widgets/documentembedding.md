@@ -17,7 +17,7 @@ Embeds documents from input corpus into vector space.
 
 ![](images/Document-Embedding-stamped.png)
 
-1. Embedders. The table lists the available models with the year of their publication, size (number of parameters), the size of the download, the number of dimensions of embeddings, and the number of tokens to which documents are truncated. A check mark denotes models that are already downloaded. Hover over a model for a description of its intended use. The widget shows a warning if a model intended for English is used on a corpus in another language.
+1. Embedders. The table lists the available models with the year of their publication, size (number of parameters), the size of the download, the number of dimensions of embeddings, and the number of tokens to which documents are truncated. A check mark denotes models that are already downloaded. Click a column header to sort the table; the third click restores the original order. Hover over a model for a description of its intended use. The widget shows a warning if a model intended for English is used on a corpus in another language.
 2. Settings of particular embedders; those that the selected embedder does not use are disabled.
     - *Instruction* tells the model what kind of similarity matters (see [below](#instructions)).
     - *Max. tokens* is the number of tokens (word pieces) to which documents are truncated. Embedding time is proportional to it. In our tests on news articles, 512 tokens (the default) gave as good results as whole articles. Choose *Maximum* to use as many as the model can take.
