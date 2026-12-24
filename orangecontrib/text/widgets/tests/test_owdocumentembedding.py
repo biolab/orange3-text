@@ -97,9 +97,9 @@ class TestOWDocumentEmbedding(WidgetTest):
     def test_table(self):
         model = self.widget.embedders_model
         self.assertEqual(len(MODELS), model.rowCount())
-        self.assertEqual("Typical use", model.horizontalHeaderItem(6).text())
+        self.assertEqual("Typical use", model.horizontalHeaderItem(7).text())
         self.assertEqual(MODELS["minilm"]["use"],
-                         model.item(self.widget._row_of("minilm"), 6).text())
+                         model.item(self.widget._row_of("minilm"), 7).text())
         self.assertEqual(DEFAULT_EMBEDDER, self.widget.embedder)
         self.assertFalse(self.widget.language_cb.isEnabled())
         self.assertFalse(self.widget.aggregator_cb.isEnabled())
@@ -357,6 +357,36 @@ class TestOWDocumentEmbedding(WidgetTest):
         self.send_signal("Corpus", self.corpus)
         self.wait_until_finished()
         self.assertFalse(self.widget.Warning.truncated.is_shown())
+
+    def test_token_limit(self):
+        w = self.widget
+        self.assertEqual(512, w.token_limit)
+        with patch.object(w, "on_change") as on_change:
+            for key, enabled in (
+                ("harrier", True), ("e5-small", True), ("minilm", False),
+                ("potion", False), ("fasttext", False),
+            ):
+                self.select_embedder(key)
+                self.assertEqual(enabled, w.token_limit_cb.isEnabled())
+            self.select_embedder("e5-small")
+            on_change.reset_mock()
+            simulate.combobox_activate_item(w.token_limit_cb, "1,024")
+            on_change.assert_not_called()  # above the maximum of E5 Small
+            simulate.combobox_activate_item(w.token_limit_cb, "256")
+            on_change.assert_called_once()
+        self.assertEqual(256, w.init_method().token_limit)
+
+        settings = w.settingsHandler.pack_data(w)
+        widget = self.create_widget(OWDocumentEmbedding, stored_settings=settings)
+        self.assertEqual("256", widget.token_limit_cb.currentText())
+
+        # workflows saved before the setting was added use the maximum
+        widget = self.create_widget(
+            OWDocumentEmbedding,
+            stored_settings={"__version__": 4, "embedder": "harrier"}
+        )
+        self.assertEqual("Maximum", widget.token_limit_cb.currentText())
+        self.assertIsNone(widget.init_method().token_limit)
 
     def test_cancel_embedding(self):
         self.send_signal("Corpus", self.larger_corpus)

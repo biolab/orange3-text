@@ -80,21 +80,13 @@ class EmbeddingVectorizer(Vectorizer):
 
 
 class InstructionEdit(QPlainTextEdit):
-    """Two-line editor of a single paragraph; Enter finishes editing"""
+    """Multi-line editor of a single paragraph; Enter finishes editing"""
     editingFinished = Signal()
 
     def __init__(self):
         super().__init__(tabChangesFocus=True)
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self._fit_height()
-
-    def _fit_height(self):
-        margins = 2 * (self.frameWidth() + self.document().documentMargin())
-        self.setFixedHeight(int(2 * self.fontMetrics().lineSpacing() + margins + 2))
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        self._fit_height()  # font is known only after the style is applied
+        # height is determined by the adjacent controls
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
 
     def text(self) -> str:
         return " ".join(self.toPlainText().split())
@@ -151,7 +143,12 @@ class OWDocumentEmbedding(OWBaseVectorizer):
     #: The last instructions written by the user, offered as Custom
     custom_instructions: Dict[str, str] = Setting({}, schema_only=True)
 
+    #: Longer documents are truncated; 0 for the maximum of the model
+    token_limit: int = Setting(512)
+
     CUSTOM = "Custom"
+    #: In news articles, 512 tokens gave as good results as the whole text
+    TOKEN_LIMITS = {256: "256", 512: "512", 1024: "1,024", 0: "Maximum"}
 
     def __init__(self):
         super().__init__()
@@ -181,10 +178,12 @@ class OWDocumentEmbedding(OWBaseVectorizer):
 
         self.embedders_model = QStandardItemModel(self)
         self.embedders_model.setHorizontalHeaderLabels(
-            ["", "Model", "Year", "Size", "Dims", "Max tokens", "Typical use"]
+            ["", "Model", "Year", "Size", "Download", "Dims", "Max tokens",
+             "Typical use"]
         )
         tooltips = [
             "Downloaded", None, "Year of publication", "Number of parameters",
+            "Size of downloaded files; for word vectors, of those for English",
             "Embedding dimensions",
             "Documents are truncated to this number of tokens", None,
         ]
@@ -198,6 +197,7 @@ class OWDocumentEmbedding(OWBaseVectorizer):
                 QStandardItem(info["name"]),
                 QStandardItem(str(info["year"])),
                 QStandardItem(info["size"]),
+                QStandardItem(f"{info['download']} MB"),
                 QStandardItem(str(info["dims"])),
                 QStandardItem(f"{tokens:,}" if tokens else "–"),
                 QStandardItem(info["use"]),
@@ -206,7 +206,7 @@ class OWDocumentEmbedding(OWBaseVectorizer):
             for item in row:
                 item.setEditable(False)
                 item.setToolTip(info["description"])
-            for item in row[2:6]:
+            for item in row[2:7]:
                 item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             row[DOWNLOADED_COLUMN].setTextAlignment(Qt.AlignCenter)
             self.embedders_model.appendRow(row)
@@ -268,13 +268,24 @@ class OWDocumentEmbedding(OWBaseVectorizer):
             sendSelectedValue=True,  # value is actual string not index
             callback=self.on_change,
         )
-        for combo in (self.instruction_cb, self.language_cb, self.aggregator_cb):
+        self.token_limit_cb = QComboBox()
+        for limit, text in self.TOKEN_LIMITS.items():
+            self.token_limit_cb.addItem(text, limit)
+        if self.token_limit not in self.TOKEN_LIMITS:
+            self.token_limit = 512
+        self.token_limit_cb.setCurrentIndex(
+            self.token_limit_cb.findData(self.token_limit)
+        )
+        self.token_limit_cb.activated.connect(self._on_token_limit_selected)
+        for combo in (
+            self.instruction_cb, self.token_limit_cb,
+            self.language_cb, self.aggregator_cb
+        ):
             combo.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
             combo.setMinimumWidth(150)
 
         self.instruction_label = QLabel("Instruction:")
-        # align it with the combo, not with the two-line editor
-        self.instruction_label.setFixedHeight(self.instruction_cb.sizeHint().height())
+        self.token_limit_label = QLabel("Max. tokens:")
         language_label = QLabel("Language:")
         aggregator_label = QLabel("Aggregator:")
         self.word_vector_controls = (
@@ -283,13 +294,15 @@ class OWDocumentEmbedding(OWBaseVectorizer):
         grid = QGridLayout()
         grid.setContentsMargins(4, 4, 4, 0)
         grid.setColumnStretch(3, 1)
-        grid.addWidget(self.instruction_label, 0, 0, Qt.AlignTop)
-        grid.addWidget(self.instruction_cb, 0, 1, Qt.AlignTop)
-        grid.addWidget(self.instruction_edit, 0, 2, 1, 2)
-        grid.addWidget(language_label, 1, 0)
-        grid.addWidget(self.language_cb, 1, 1)
-        grid.addWidget(aggregator_label, 1, 2)
-        grid.addWidget(self.aggregator_cb, 1, 3, Qt.AlignLeft)
+        grid.addWidget(self.instruction_label, 0, 0)
+        grid.addWidget(self.instruction_cb, 0, 1)
+        grid.addWidget(self.instruction_edit, 0, 2, 2, 2)
+        grid.addWidget(self.token_limit_label, 1, 0)
+        grid.addWidget(self.token_limit_cb, 1, 1)
+        grid.addWidget(language_label, 2, 0)
+        grid.addWidget(self.language_cb, 2, 1)
+        grid.addWidget(aggregator_label, 2, 2)
+        grid.addWidget(self.aggregator_cb, 2, 3, Qt.AlignLeft)
         return grid
 
     def _fit_view(self):
@@ -328,6 +341,20 @@ class OWDocumentEmbedding(OWBaseVectorizer):
                 "" if words else "Used only by fastText and Numberbatch"
             )
 
+        tokens = max_tokens(self.embedder)
+        limited = tokens is not None and tokens > min(filter(None, self.TOKEN_LIMITS))
+        self.token_limit_label.setEnabled(limited)
+        self.token_limit_cb.setEnabled(limited)
+        if limited:
+            tip = "Longer documents are truncated. Embedding time is " \
+                  "proportional to the number of tokens.\n" \
+                  f"The maximum for this model is {tokens:,}."
+        elif tokens is None:
+            tip = "This model always uses the whole document"
+        else:
+            tip = f"This model always uses at most {tokens} tokens"
+        self.token_limit_cb.setToolTip(tip)
+
         model = MODELS[self.embedder]["model"]
         instructions = getattr(model, "Instructions", {})
         custom = getattr(model, "CustomInstructions", False)
@@ -343,6 +370,14 @@ class OWDocumentEmbedding(OWBaseVectorizer):
             if instructions else "Not used by this model"
         )
         self._show_instruction()
+
+    def _on_token_limit_selected(self, index: int):
+        old = max_tokens(self.embedder, self.token_limit)
+        self.token_limit = self.token_limit_cb.itemData(index)
+        if max_tokens(self.embedder, self.token_limit) != old:
+            self.on_change()
+        else:
+            self.update_method()
 
     def _instruction(self) -> Optional[str]:
         """Instruction for the current embedder; None if it does not use them"""
@@ -472,7 +507,7 @@ class OWDocumentEmbedding(OWBaseVectorizer):
             self.aggregator = "Mean"
         return TextEmbedder(
             self.embedder, language=self.language, aggregator=self.aggregator,
-            instruction=self._instruction(),
+            instruction=self._instruction(), token_limit=self.token_limit or None,
         )
 
     def update_method(self):
@@ -495,7 +530,8 @@ class OWDocumentEmbedding(OWBaseVectorizer):
             self.Warning.unsuccessful_embeddings(len(skipped))
         if self.vectorizer.n_truncated:
             self.Warning.truncated(
-                self.vectorizer.n_truncated, f"{max_tokens(self.embedder):,}"
+                self.vectorizer.n_truncated,
+                f"{max_tokens(self.embedder, self.token_limit):,}"
             )
         super().on_done(result)
 
@@ -532,7 +568,9 @@ class OWDocumentEmbedding(OWBaseVectorizer):
             method = settings.pop("method", 0)
             settings["embedder"] = "fasttext" if method == 1 else "sbert"
         if version is None or version < 5:
-            # before version 5, these embedders always used this instruction
+            # before version 5, documents were truncated only to the maximum
+            settings.setdefault("token_limit", 0)
+            # and these embedders always used this instruction
             embedder = settings.setdefault("embedder", "harrier")  # former default
             if embedder in ("harrier", "qwen3"):
                 instructions = dict(settings.get("instructions") or {})

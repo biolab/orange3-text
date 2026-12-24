@@ -30,7 +30,7 @@ MODELS = {
         "use": "Fast, multilingual",
         "name": "E5 Small",
         "description": "Fast multilingual embedder.",
-        "year": 2023, "size": "118 M", "dims": 384, "download": 254,
+        "year": 2023, "size": "118 M", "dims": 384, "download": 70,
         "model": lm.E5Small,
     },
     "harrier": {
@@ -38,14 +38,14 @@ MODELS = {
         "name": "Harrier 270M",
         "description": "General-purpose multilingual embedder (94 languages, "
                        "including Slovenian).",
-        "year": 2026, "size": "270 M", "dims": 640, "download": 573,
+        "year": 2026, "size": "270 M", "dims": 640, "download": 156,
         "model": lm.Harrier,
     },
     "minilm": {
         "use": "Very fast, English",
         "name": "MiniLM L6",
         "description": "Very fast, English only.",
-        "year": 2021, "size": "23 M", "dims": 384, "download": 46,
+        "year": 2021, "size": "23 M", "dims": 384, "download": 13,
         "model": lm.MiniLM,
         "english_only": True,
     },
@@ -54,7 +54,7 @@ MODELS = {
         "name": "Potion 8M",
         "description": "By far the fastest and smallest, suitable for large "
                        "collections; less accurate. English only.",
-        "year": 2024, "size": "8 M", "dims": 256, "download": 16,
+        "year": 2024, "size": "8 M", "dims": 256, "download": 4,
         "model": lm.Potion,
         "english_only": True,
     },
@@ -62,7 +62,7 @@ MODELS = {
         "use": "Long English documents",
         "name": "Nomic Embed v1.5",
         "description": "Long English documents.",
-        "year": 2024, "size": "137 M", "dims": 768, "download": 277,
+        "year": 2024, "size": "137 M", "dims": 768, "download": 77,
         "model": lm.Nomic,
         "english_only": True,
     },
@@ -70,14 +70,14 @@ MODELS = {
         "use": "Established multilingual",
         "name": "BGE-M3",
         "description": "Established multilingual embedder; slower.",
-        "year": 2024, "size": "568 M", "dims": 1024, "download": 1154,
+        "year": 2024, "size": "568 M", "dims": 1024, "download": 323,
         "model": lm.BGEM3,
     },
     "qwen3": {
         "use": "High accuracy, multilingual; slow",
         "name": "Qwen3 0.6B",
         "description": "High-accuracy multilingual embedder; slowest.",
-        "year": 2025, "size": "596 M", "dims": 1024, "download": 1208,
+        "year": 2025, "size": "596 M", "dims": 1024, "download": 337,
         "model": lm.Qwen3,
     },
     "specter2": {
@@ -85,7 +85,7 @@ MODELS = {
         "name": "SPECTER2",
         "description": "Scientific publications: titles and abstracts "
                        "(English).",
-        "year": 2023, "size": "110 M", "dims": 768, "download": 222,
+        "year": 2023, "size": "110 M", "dims": 768, "download": 63,
         "model": lm.SPECTER2,
         "english_only": True,
     },
@@ -94,7 +94,7 @@ MODELS = {
         "name": "Multilingual SBERT",
         "description": "Multilingual sentence embedder; formerly computed "
                        "on a server.",
-        "year": 2020, "size": "118 M", "dims": 384, "download": 246,
+        "year": 2020, "size": "118 M", "dims": 384, "download": 70,
         "model": lm.SBERT,
     },
     "fasttext": {
@@ -102,7 +102,7 @@ MODELS = {
         "name": "fastText",
         "description": "Aggregated word vectors of preprocessed tokens; "
                        "words outside the 200,000 most frequent are ignored.",
-        "year": 2018, "size": "60 M", "dims": 300, "download": 122,
+        "year": 2018, "size": "60 M", "dims": 300, "download": 35,
         "model": lm.FastTextModel,
     },
     "numberbatch": {
@@ -110,7 +110,7 @@ MODELS = {
         "name": "Numberbatch",
         "description": "Aggregated word vectors that include knowledge from "
                        "ConceptNet; good for finding related words.",
-        "year": 2019, "size": "109 M", "dims": 300, "download": 221,
+        "year": 2019, "size": "109 M", "dims": 300, "download": 63,
         "model": lm.NumberbatchModel,
     },
 }
@@ -122,9 +122,13 @@ def uses_word_vectors(embedder: str) -> bool:
     return issubclass(MODELS[embedder]["model"], lm.WordVectors)
 
 
-def max_tokens(embedder: str) -> Optional[int]:
-    model = MODELS[embedder]["model"]
-    return getattr(model, "MaxTokens", None)
+def max_tokens(embedder: str, limit: Optional[int] = None) -> Optional[int]:
+    """
+    Number of tokens to which documents are truncated (None if they are not),
+    if the limit is set by the user
+    """
+    tokens = getattr(MODELS[embedder]["model"], "MaxTokens", None)
+    return min(tokens, limit) if tokens and limit else tokens
 
 
 class SharedEmbedding:
@@ -216,10 +220,14 @@ class TextEmbedder(BaseVectorizer):
     L2-normalized embeddings. fastText and Numberbatch aggregate vectors of the
     corpus's tokens (`corpus.ngrams`) for the given language (default: corpus language).
 
+    Embedding is faster if documents are truncated to fewer tokens, which are
+    given with `token_limit`.
+
     Some transformer models accept an instruction, which defines the kind of
     similarity (see `Instructions` of the model; default: the first of them).
     """
     instruction = None
+    token_limit = None
 
     def __init__(
         self,
@@ -227,6 +235,7 @@ class TextEmbedder(BaseVectorizer):
         language: Optional[str] = None,
         aggregator: str = "Mean",
         instruction: Optional[str] = None,
+        token_limit: Optional[int] = None,
     ):
         assert embedder in MODELS, f"Embedder should be one of {list(MODELS)}"
         assert aggregator in AGGREGATORS
@@ -236,6 +245,7 @@ class TextEmbedder(BaseVectorizer):
         if not self.uses_word_vectors:
             model = MODELS[embedder]["model"]
             self.instruction = instruction or model.default_instruction()
+            self.token_limit = token_limit
         self.n_truncated = 0
 
     @property
@@ -253,13 +263,14 @@ class TextEmbedder(BaseVectorizer):
                     "chosen language."
                 )
             return model(language)
-        return MODELS[self.embedder]["model"](self.instruction)
+        return MODELS[self.embedder]["model"](self.instruction, self.token_limit)
 
     def _space(self) -> Tuple:
         """Settings that define the embedding space"""
         if self.uses_word_vectors:
             return self.embedder, self.language, self.aggregator
-        return self.embedder, self.instruction
+        return self.embedder, self.instruction, \
+            max_tokens(self.embedder, self.token_limit)
 
     def __eq__(self, other):
         return type(self) is type(other) and self._space() == other._space()
@@ -301,7 +312,7 @@ class TextEmbedder(BaseVectorizer):
             shared = SharedEmbedding(
                 TextEmbedder(
                     self.embedder, self.language or corpus.language,
-                    self.aggregator, self.instruction
+                    self.aggregator, self.instruction, self.token_limit
                 ),
                 corpus.text_features,
                 corpus.used_preprocessor if self.uses_word_vectors else None,
@@ -338,7 +349,7 @@ class TextEmbedder(BaseVectorizer):
         else:
             if self.instruction is not None:
                 items += (("Instruction", self.instruction or "None"),)
-            tokens = max_tokens(self.embedder)
+            tokens = max_tokens(self.embedder, self.token_limit)
             if tokens is not None:
                 items += (("Max. tokens", str(tokens)),)
         return items

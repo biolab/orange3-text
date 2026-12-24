@@ -12,6 +12,11 @@ from Orange.data import Domain, StringVariable, Table
 from orangecontrib.text import Corpus
 from orangecontrib.text.vectorization import local_models as lm
 from orangecontrib.text.vectorization import numpy_transformers as nt
+from orangecontrib.text.vectorization.quantization import (
+    QuantizedMatrix,
+    load_weights,
+    quantize_weights,
+)
 from orangecontrib.text.vectorization.text_embedder import MODELS, TextEmbedder
 
 
@@ -135,7 +140,7 @@ class TestTransformerModel(TempHubMixin, unittest.TestCase):
     def test_load_network(self):
         model = lm.MiniLM()
         weights = random_weights(BERT_SHAPES)
-        np.savez(lm.cached_path(model.model_filename), **weights)
+        model.save(weights, b"")
         with patch.object(lm.MiniLM, "NetworkArgs", {"heads": 2}):
             network = model._load_network()
         self.assertEqual((2, 3, 8), network(np.array([[1, 2, 3], [4, 5, 6]])).shape)
@@ -144,18 +149,17 @@ class TestTransformerModel(TempHubMixin, unittest.TestCase):
         from tokenizers import Tokenizer, models, pre_tokenizers
 
         model = lm.Potion()
-        words = {"[UNK]": 0, "cat": 1, "dog": 2}
+        words = {"[UNK]": 0, "cat": 1, "dog": 2, "[CLS]": 3, "[SEP]": 4}
         tokenizer = Tokenizer(models.WordLevel(words, unk_token="[UNK]"))
         tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
-        tokenizer.save(lm.cached_path(model.tokenizer_filename))
-        np.savez(lm.cached_path(model.model_filename),
-                 embeddings=np.array([[0, 0], [2, 0], [0, 2]], dtype=np.float16))
-        texts = ["cat " * 5000, "dog abc cat", "abc"]
+        vectors = np.array([[0, 0], [2, 0], [0, 2], [0, 0], [0, 0]], np.float32)
+        model.save({"embeddings": vectors}, tokenizer.to_str().encode("utf-8"))
+        texts = ["cat " * 5000, "dog abc cat", "abc", ""]
         with patch("Orange.misc.utils.embedder_utils.EmbedderCache") as cache:
             cache.return_value.get_cached_result_or_none.return_value = None
             embs, truncated = model.embed(texts)
         np.testing.assert_almost_equal(
-            embs, [[1, 0], [.5 ** .5, .5 ** .5], [0, 0]]
+            embs, [[1, 0], [.5 ** .5, .5 ** .5], [0, 0], [0, 0]]
         )
         self.assertFalse(truncated.any())
 
@@ -182,6 +186,39 @@ class TestTransformerModel(TempHubMixin, unittest.TestCase):
         self.assertNotEqual(
             lm.Harrier().cache_key("a"), lm.Harrier("Abc").cache_key("a")
         )
+
+
+class TestQuantization(unittest.TestCase):
+    def test_quantized_matrix(self):
+        x = np.random.default_rng(0).normal(size=(50, 96)).astype(np.float32)
+        x[3] = 0
+        x[4, :32] = 0
+        matrix = QuantizedMatrix.from_array(x, chunk=20)
+        self.assertEqual((50, 96), matrix.shape)
+        self.assertEqual((50, 48), matrix.codes.shape)
+        self.assertEqual((50, 3), matrix.scales.shape)
+        restored = matrix[:]
+        self.assertEqual(np.float32, restored.dtype)
+        self.assertLess(((restored - x) ** 2).mean(), 0.01)
+        np.testing.assert_equal(restored[3], 0)
+        np.testing.assert_equal(restored[4, :32], 0)
+        np.testing.assert_equal(matrix[np.array([7, 3, 7])], restored[[7, 3, 7]])
+
+    def test_block_size(self):
+        for columns, blocks in ((300, 10), (48, 2), (6, 1), (64, 2)):
+            matrix = QuantizedMatrix.from_array(np.ones((2, columns)))
+            self.assertEqual((2, blocks), matrix.scales.shape)
+            np.testing.assert_allclose(matrix[:], 1, rtol=1e-3)
+        self.assertRaises(ValueError, QuantizedMatrix.from_array, np.ones((2, 3)))
+
+    def test_weights(self):
+        weights = {"a.weight": np.ones((3, 64)), "a.bias": np.arange(3)}
+        arrays = quantize_weights(weights)
+        self.assertEqual({"a.weight", "a.weight:scales", "a.bias"}, set(arrays))
+        loaded = load_weights(arrays)
+        self.assertEqual(set(weights), set(loaded))
+        np.testing.assert_allclose(loaded["a.weight"][:], 1, rtol=1e-3)
+        np.testing.assert_equal(loaded["a.bias"], [0, 1, 2])
 
 
 class TestNumpyTransformers(unittest.TestCase):
@@ -278,10 +315,10 @@ class TestNumberbatchModel(TempHubMixin, unittest.TestCase):
         english, slovenian = map(lm.NumberbatchModel, ("en", "sl"))
         self.assertEqual("numberbatch-sl", slovenian.name)
         dog, phrase = english.embed([["Dog"], ["hot_dog"]])
-        np.testing.assert_equal(dog, [0.5] * 300)
+        np.testing.assert_allclose(dog, [0.5] * 300)
         self.assertIsNone(phrase)
-        np.testing.assert_equal(
-            slovenian.embed([["pes", "mačka"]])[0], [0.5] * 300
+        np.testing.assert_allclose(
+            slovenian.embed([["pes", "mačka"]])[0], [0.5] * 300, rtol=1e-3
         )
 
     def test_languages(self):
@@ -297,10 +334,7 @@ class TestFastTextModel(TempHubMixin, unittest.TestCase):
         super().setUp()
         self.model = lm.FastTextModel("en")
         vectors = np.array([[1, 0], [0, 1], [1, 1]], dtype=np.float16)
-        np.save(lm.cached_path(self.model.vectors_filename), vectors)
-        with open(lm.cached_path(self.model.vocabulary_filename), "w",
-                  encoding="utf-8") as f:
-            f.write("cat\ndog\nThe")
+        self.model.save(["cat", "dog", "The"], vectors)
 
     def test_files(self):
         self.assertTrue(self.model.is_cached())
@@ -331,11 +365,7 @@ class TestTextEmbedder(TempHubMixin, unittest.TestCase):
 
     def test_fasttext_transform(self):
         model = lm.FastTextModel("en")
-        np.save(lm.cached_path(model.vectors_filename),
-                np.ones((2, 300), dtype=np.float16))
-        with open(lm.cached_path(model.vocabulary_filename), "w",
-                  encoding="utf-8") as f:
-            f.write("human\ninterface")
+        model.save(["human", "interface"], np.ones((2, 300)))
         corpus = Corpus.from_file("deerwester")
         with self.assertWarns(RuntimeWarning):
             embedded, skipped = TextEmbedder("fasttext").transform(corpus)
@@ -395,10 +425,7 @@ class TestTextEmbedder(TempHubMixin, unittest.TestCase):
     def test_apply_domain_fasttext(self):
         model = lm.FastTextModel("en")
         vectors = np.repeat([[1], [3]], 300, axis=1).astype(np.float16)
-        np.save(lm.cached_path(model.vectors_filename), vectors)
-        with open(lm.cached_path(model.vocabulary_filename), "w",
-                  encoding="utf-8") as f:
-            f.write("human\ninterface")
+        model.save(["human", "interface"], vectors)
         embedded, _ = TextEmbedder("fasttext").transform(self._corpus(["human"]))
         new = self._corpus(["human interface", "unknown"])
         for data in (new, self._corpus(["human interface", "unknown"], cls=Table)):
@@ -445,6 +472,21 @@ class TestTextEmbedder(TempHubMixin, unittest.TestCase):
             self.assertEqual(
                 features(default).attributes, features(None).attributes
             )
+
+    def test_token_limit(self):
+        for limit, expected in ((None, 2048), (512, 512), (5000, 2048)):
+            embedder = TextEmbedder("harrier", token_limit=limit)
+            self.assertEqual(expected, embedder.model().MaxTokens)
+            self.assertEqual(str(expected), dict(embedder.report())["Max. tokens"])
+        self.assertEqual(2048, lm.Harrier.MaxTokens)
+        self.assertIsNone(TextEmbedder("potion", token_limit=512).model().MaxTokens)
+        self.assertEqual(TextEmbedder("sbert"), TextEmbedder("sbert", token_limit=512))
+        self.assertNotEqual(
+            TextEmbedder("harrier"), TextEmbedder("harrier", token_limit=512)
+        )
+        self.assertNotEqual(
+            lm.Harrier().cache_key("a"), lm.Harrier(None, 512).cache_key("a")
+        )
 
     def test_report(self):
         self.assertEqual(

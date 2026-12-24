@@ -16,7 +16,6 @@ import gzip
 import hashlib
 import io
 import os
-import shutil
 import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
@@ -29,6 +28,10 @@ import requests
 from threadpoolctl import threadpool_limits
 
 from orangecontrib.text.vectorization import numpy_transformers as nt
+from orangecontrib.text.vectorization.quantization import (
+    load_weights,
+    quantize_weights,
+)
 
 HF_REPO_ID = "orange-data-mining/text-embedders"
 HF_URL = "https://huggingface.co/{repo}/resolve/main/{filename}"
@@ -167,7 +170,16 @@ class TransformerModel(LocalModel):
     #: Maximal number of batches computed in parallel
     MaxThreads = 8
 
-    def __init__(self, instruction: str | None = None):
+    def __init__(
+        self, instruction: str | None = None, token_limit: int | None = None
+    ):
+        """
+        Args:
+            instruction: one of `Instructions` or, if allowed, any instruction
+            token_limit: if given, `MaxTokens` is decreased to it
+        """
+        if token_limit is not None and self.MaxTokens is not None:
+            self.MaxTokens = min(self.MaxTokens, token_limit)
         self._tokenizer = None
         self.prompt = self.prompt_for(instruction)
 
@@ -188,11 +200,11 @@ class TransformerModel(LocalModel):
 
     @property
     def model_filename(self) -> str:
-        return f"{self.name}-f16.npz"
+        return f"{self.name}-q4.npz"
 
     @property
     def tokenizer_filename(self) -> str:
-        return f"{self.name}.tokenizer.json"
+        return f"{self.name}.tokenizer.json.gz"
 
     @property
     def files(self) -> list[str]:
@@ -200,14 +212,15 @@ class TransformerModel(LocalModel):
 
     def _load_network(self) -> nt.Network:
         with np.load(cached_path(self.model_filename)) as weights:
-            return self.Network(weights, **self.NetworkArgs)
+            return self.Network(load_weights(weights), **self.NetworkArgs)
 
     @property
     def tokenizer(self):
         if self._tokenizer is None:
             from tokenizers import Tokenizer
 
-            tokenizer = Tokenizer.from_file(cached_path(self.tokenizer_filename))
+            with gzip.open(cached_path(self.tokenizer_filename)) as f:
+                tokenizer = Tokenizer.from_buffer(f.read())
             tokenizer.no_padding()
             if self.MaxTokens is None:
                 tokenizer.no_truncation()
@@ -220,7 +233,7 @@ class TransformerModel(LocalModel):
         return self.tokenizer.encode_batch([self.prompt + t for t in texts])
 
     def cache_key(self, text: str) -> str:
-        key = f"{self.MaxTokens}\n{self.prompt}{text}"
+        key = f"q4\n{self.MaxTokens}\n{self.prompt}{text}"
         return hashlib.md5(key.encode("utf-8", "replace")).hexdigest()
 
     def embed(
@@ -328,16 +341,20 @@ class TransformerModel(LocalModel):
         from huggingface_hub import hf_hub_download
 
         weights = {
-            name: weight.float().numpy().astype(np.float16)
+            name: weight.float().numpy()
             for name, weight in self._source_weights().items()
             if not name.startswith("pooler.") and not name.endswith("position_ids")
         }
+        with open(hf_hub_download(self.HFSource, "tokenizer.json"), "rb") as f:
+            tokenizer = f.read()
+        self.save(weights, tokenizer)
+
+    def save(self, weights: dict[str, np.ndarray], tokenizer: bytes):
+        """Store the model in the local cache, with weights in 4 bits"""
         with atomic_update(cached_path(self.model_filename)) as f:
-            np.savez(f, **weights)
-        tokenizer = hf_hub_download(self.HFSource, "tokenizer.json")
-        with atomic_update(cached_path(self.tokenizer_filename)) as f, \
-                open(tokenizer, "rb") as src:
-            shutil.copyfileobj(src, f)
+            np.savez(f, **quantize_weights(weights))
+        with atomic_update(cached_path(self.tokenizer_filename)) as f:
+            f.write(gzip.compress(tokenizer, mtime=0))
 
 
 #: Suggestions for models that follow instructions in natural language. Their
@@ -476,23 +493,20 @@ class Potion(TransformerModel):
             weights["embeddings"][tokenizer.token_to_id(token)] = 0
         return weights
 
-    def convert_from_hf(self):
+    def save(self, weights, tokenizer):
         from tokenizers import Tokenizer
         from tokenizers.processors import TemplateProcessing
 
-        super().convert_from_hf()
         # The original tokenizer adds [CLS] and [SEP] with their ids from
         # another vocabulary, which here belong to ordinary tokens
-        path = cached_path(self.tokenizer_filename)
-        tokenizer = Tokenizer.from_file(path)
+        tokenizer = Tokenizer.from_buffer(tokenizer)
         tokenizer.post_processor = TemplateProcessing(
             single="[CLS] $A [SEP]",
             special_tokens=[
                 (token, tokenizer.token_to_id(token)) for token in ("[CLS]", "[SEP]")
             ],
         )
-        with atomic_update(path, "w", encoding="utf-8") as f:
-            f.write(tokenizer.to_str())
+        super().save(weights, tokenizer.to_str().encode("utf-8"))
 
 
 class WordVectors(LocalModel):
@@ -517,23 +531,20 @@ class WordVectors(LocalModel):
         self._vectors = None
 
     @property
-    def vectors_filename(self) -> str:
-        return f"{self.name}-f16.npy"
-
-    @property
-    def vocabulary_filename(self) -> str:
-        return f"{self.name}.vocab.txt"
+    def filename(self) -> str:
+        return f"{self.name}-q4.npz"
 
     @property
     def files(self) -> list[str]:
-        return [self.vectors_filename, self.vocabulary_filename]
+        return [self.filename]
 
     def _load(self):
         if self._vectors is None:
-            with open(cached_path(self.vocabulary_filename), encoding="utf-8") as f:
-                words = f.read().split("\n")
+            with np.load(cached_path(self.filename)) as arrays:
+                arrays = load_weights(arrays)
+            words = gzip.decompress(arrays["vocabulary"]).decode("utf-8").split("\n")
             self._vocabulary = {w: i for i, w in enumerate(words)}
-            self._vectors = np.load(cached_path(self.vectors_filename))
+            self._vectors = arrays["vectors"]
 
     def embed(
         self,
@@ -557,7 +568,7 @@ class WordVectors(LocalModel):
                 if j is not None
             ]
             if indices:
-                vecs = vectors[indices].astype(np.float32)
+                vecs = vectors[indices]
                 embeddings.append(aggregate(vecs, axis=0))
             else:
                 embeddings.append(None)
@@ -566,13 +577,14 @@ class WordVectors(LocalModel):
         callback(1)
         return embeddings
 
-    def _save(self, words: list[str], vectors: np.ndarray):
-        with atomic_update(cached_path(self.vectors_filename)) as f:
-            np.save(f, vectors)
-        with atomic_update(
-            cached_path(self.vocabulary_filename), "w", encoding="utf-8", newline=""
-        ) as f:
-            f.write("\n".join(words))
+    def save(self, words: list[str], vectors: np.ndarray):
+        vocabulary = gzip.compress("\n".join(words).encode("utf-8"), mtime=0)
+        with atomic_update(cached_path(self.filename)) as f:
+            np.savez(
+                f,
+                vocabulary=np.frombuffer(vocabulary, dtype=np.uint8),
+                **quantize_weights({"vectors": vectors}),
+            )
 
 
 class FastTextModel(WordVectors):
@@ -608,7 +620,7 @@ class FastTextModel(WordVectors):
                     continue
                 vectors[len(words)] = np.array(parts[1:], dtype=np.float32)
                 words.append(parts[0])
-        self._save(words, vectors[: len(words)])
+        self.save(words, vectors[: len(words)])
 
 
 class NumberbatchModel(WordVectors):
@@ -645,4 +657,4 @@ class NumberbatchModel(WordVectors):
                     words.append(word)
                     vectors.append(np.array(values.split(), dtype=np.float16))
         for language, (words, vectors) in found.items():
-            cls(language)._save(words, np.array(vectors))
+            cls(language).save(words, np.array(vectors))

@@ -138,7 +138,7 @@ def attention(q, k, v, causal=False):
 class Network:
     """
     Args:
-        weights: float16 weights
+        weights: weights (float16 arrays or quantized matrices)
         heads: number of attention heads
     """
 
@@ -147,10 +147,10 @@ class Network:
 
     def __init__(self, weights: Mapping[str, np.ndarray], heads: int):
         self.heads = heads
-        # only a few rows are used, so embeddings are kept in float16
+        # only a few rows are used, so embeddings are kept as they are
         self.embeddings = weights[self.Embeddings]
         self.weights = {
-            name: weights[name].astype(np.float32)
+            name: weights[name][:].astype(np.float32)
             for name in weights
             if name != self.Embeddings
         }

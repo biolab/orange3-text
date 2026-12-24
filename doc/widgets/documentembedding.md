@@ -17,9 +17,10 @@ Embeds documents from input corpus into vector space.
 
 ![](images/Document-Embedding-stamped.png)
 
-1. Embedders. The table lists the available models with the year of their publication, size (number of parameters), the number of dimensions of embeddings, and the number of tokens to which documents are truncated. A check mark denotes models that are already downloaded. Hover over a model for a description of its intended use. The widget shows a warning if a model intended for English is used on a corpus in another language.
+1. Embedders. The table lists the available models with the year of their publication, size (number of parameters), the size of the download, the number of dimensions of embeddings, and the number of tokens to which documents are truncated. A check mark denotes models that are already downloaded. Hover over a model for a description of its intended use. The widget shows a warning if a model intended for English is used on a corpus in another language.
 2. Settings of particular embedders; those that the selected embedder does not use are disabled.
     - *Instruction* tells the model what kind of similarity matters (see [below](#instructions)).
+    - *Max. tokens* is the number of tokens (word pieces) to which documents are truncated. Embedding time is proportional to it. In our tests on news articles, 512 tokens (the default) gave as good results as whole articles. Choose *Maximum* to use as many as the model can take.
     - For fastText and Numberbatch, select the *Language* of the model and the *Aggregator*, the operation that aggregates word embeddings into a single document vector.
 3. If *Hide embedding attributes* is checked, embeddings are not shown in, for instance, **Data Table**.
 4. If *Commit Automatically* is checked, changes in parameters are sent automatically. Alternatively press *Commit*.
@@ -42,7 +43,9 @@ Embedders
 | [fastText](https://fasttext.cc/docs/en/crawl-vectors.html) | Aggregated word vectors of preprocessed tokens. |
 | [Numberbatch](https://github.com/commonsense/conceptnet-numberbatch) | Aggregated word vectors that include knowledge from ConceptNet; good for finding related words. |
 
-All embedders except fastText and Numberbatch embed the document text, which is truncated to the number of tokens given in the table (if any); the widget shows a warning with the number of truncated documents. Embeddings are normalized to unit length.
+All embedders except fastText and Numberbatch embed the document text, which is truncated to the number of tokens set with *Max. tokens* or to the maximum of the model given in the table, whichever is lower; the widget shows a warning with the number of truncated documents. Embeddings are normalized to unit length.
+
+To keep downloads small, weights of all models are stored with 4 bits. The effect on results is negligible: in our tests, the area under the ROC curve for predicting document categories changed by at most 0.01.
 
 **Potion** averages stored vectors of word pieces instead of running a neural network, so it embeds thousands of documents in seconds. It uses the whole text, but it ignores the order of words.
 
@@ -67,7 +70,7 @@ The instruction affects which documents are similar. It may help when grouping d
 | E5 Small | Always uses *query*, which its authors recommend for comparing texts. |
 | Others | None; they were trained without instructions. |
 
-Workflows saved with versions of the add-on in which the instruction could not be chosen keep using *Similar meaning* with Harrier and Qwen3.
+Workflows saved with versions of the add-on in which the instruction could not be chosen keep using *Similar meaning* with Harrier and Qwen3, and as many tokens as the model can take.
 
 Embeddings computed with different instructions are not comparable. To embed new data in the same way, use **Apply Domain**, with the output of **Document Embedding** as the template data.
 
