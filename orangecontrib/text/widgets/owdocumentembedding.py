@@ -182,12 +182,10 @@ class OWDocumentEmbedding(OWBaseVectorizer):
 
         self.embedders_model = QStandardItemModel(self)
         self.embedders_model.setHorizontalHeaderLabels(
-            ["", "Model", "Year", "Size", "Download", "Dims", "Max tokens",
-             "Typical use"]
+            ["", "Model", "Year", "Size", "Dims", "Max tokens", "Typical use"]
         )
         tooltips = [
             "Downloaded", None, "Year of publication", "Number of parameters",
-            "Size of downloaded files; for word vectors, of those for English",
             "Embedding dimensions",
             "Documents are truncated to this number of tokens", None,
         ]
@@ -201,7 +199,6 @@ class OWDocumentEmbedding(OWBaseVectorizer):
                 QStandardItem(info["name"]),
                 QStandardItem(str(info["year"])),
                 QStandardItem(info["size"]),
-                QStandardItem(f"{info['download']} MB"),
                 QStandardItem(str(info["dims"])),
                 QStandardItem(f"{tokens:,}" if tokens else "–"),
                 QStandardItem(info["use"]),
@@ -209,15 +206,14 @@ class OWDocumentEmbedding(OWBaseVectorizer):
             row[0].setData(key, KeyRole)
             sort_values = [
                 1, info["name"], info["year"], float(info["size"].split()[0]),
-                info["download"], info["dims"], float(tokens or "inf"),
-                info["use"],
+                info["dims"], float(tokens or "inf"), info["use"],
             ]
             for item, value in zip(row, sort_values):
                 item.setData(value, SortRole)
             for item in row:
                 item.setEditable(False)
                 item.setToolTip(info["description"])
-            for item in row[2:7]:
+            for item in row[2:6]:
                 item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             row[DOWNLOADED_COLUMN].setTextAlignment(Qt.AlignCenter)
             self.embedders_model.appendRow(row)

@@ -103,9 +103,9 @@ class TestOWDocumentEmbedding(WidgetTest):
     def test_table(self):
         model = self.widget.embedders_model
         self.assertEqual(len(MODELS), model.rowCount())
-        self.assertEqual("Typical use", model.horizontalHeaderItem(7).text())
+        self.assertEqual("Typical use", model.horizontalHeaderItem(6).text())
         self.assertEqual(MODELS["minilm"]["use"],
-                         model.item(self.widget._row_of("minilm"), 7).text())
+                         model.item(self.widget._row_of("minilm"), 6).text())
         self.assertEqual(DEFAULT_EMBEDDER, self.widget.embedder)
         self.assertFalse(self.widget.language_cb.isEnabled())
         self.assertFalse(self.widget.aggregator_cb.isEnabled())
@@ -150,15 +150,15 @@ class TestOWDocumentEmbedding(WidgetTest):
 
         with patch.object(w, "on_change") as on_change:
             order = click(4)
-            self.assertEqual(sorted(by("download")), by("download"))
+            self.assertEqual(sorted(by("dims")), by("dims"))
             order = click(4)
-            self.assertEqual(sorted(by("download"), reverse=True), by("download"))
+            self.assertEqual(sorted(by("dims"), reverse=True), by("dims"))
             order = click(3)
             sizes = [int(size.split()[0]) for size in by("size")]
             self.assertEqual(sorted(sizes), sizes)
             order = click(MODEL_COLUMN)
             self.assertEqual(sorted(by("name"), key=str.lower), by("name"))
-            order = click(6)  # word vectors and Potion have no limit
+            order = click(5)  # word vectors and Potion have no limit
             tokens = [max_tokens(key) or np.inf for key in order]
             self.assertEqual(sorted(tokens), tokens)
 
@@ -172,8 +172,8 @@ class TestOWDocumentEmbedding(WidgetTest):
             self.assertEqual(order[2], w.embedder)
 
             if hasattr(header, "setSortIndicatorClearable"):
-                click(6)
-                self.assertEqual(list(MODELS), click(6))  # the original order
+                click(5)
+                self.assertEqual(list(MODELS), click(5))  # the original order
                 self.assertEqual(order[2], w.embedder)
 
     def test_constant_size(self):
