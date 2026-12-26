@@ -3,7 +3,8 @@ Change Log
 
 [next] - TBA
 ------------
-* ...
+##### Bugfixes
+* Corpus - Find the file when it is moved together with the workflow, and report a missing file instead of loading another corpus ([#534](../../issues/534))
 
 [1.15.0] - 2023-11-17
 --------------------

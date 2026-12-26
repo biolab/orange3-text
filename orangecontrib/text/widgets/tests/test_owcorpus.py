@@ -1,19 +1,31 @@
 import os
+import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
+from AnyQt.QtWidgets import QPushButton
 from Orange.data import Table, Domain, StringVariable, ContinuousVariable
 from Orange.widgets.tests.base import WidgetTest
 from Orange.widgets.tests.utils import simulate
 
+from orangewidget.utils.filedialogs import RecentPath
+
 from orangecontrib.text import Corpus
+from orangecontrib.text.corpus import get_sample_corpora_dir
 from orangecontrib.text.preprocess import RegexpTokenizer
 from orangecontrib.text.widgets.owcorpus import OWCorpus
 
 
 class TestOWCorpus(WidgetTest):
     def setUp(self):
+        # don't read or change the user's list of recent files
+        patcher = patch(
+            "orangewidget.utils.filedialogs.QSettings",
+            **{"return_value.value.return_value": []})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.widget: OWCorpus = self.create_widget(OWCorpus)
 
     def check_output(self, sel_title):
@@ -388,7 +400,7 @@ class TestOWCorpus(WidgetTest):
         with tempfile.TemporaryDirectory() as tmp_dir:
             file = os.path.join(tmp_dir, "andersen.pkl")
             corpus.save(file)
-            self.widget.file_widget.open_file(file)
+            self.widget.open_file(file)
 
             # preprocessing should be maintained
             self.send_signal(self.widget.Inputs.data, corpus)
@@ -429,6 +441,157 @@ class TestOWCorpus(WidgetTest):
         self.send_signal(self.widget.Inputs.data, corpus, widget=widget)
         self.wait_until_finished(widget=widget)
         self.assertIsNone(widget.language)
+
+    def _create_with_env(self, basedir, settings):
+        with patch.object(OWCorpus, "workflowEnv", lambda _: {"basedir": basedir}):
+            widget = self.create_widget(OWCorpus, stored_settings=settings)
+        self.wait_until_finished(widget=widget)
+        return widget
+
+    def _assert_missing(self, widget):
+        self.assertTrue(widget.Error.file_not_found.is_shown())
+        self.assertIsNone(widget.corpus)
+        self.assertIsNone(self.get_output(widget.Outputs.corpus, widget=widget))
+
+    def _assert_loaded(self, widget, path, n_documents):
+        self.assertFalse(widget.Error.file_not_found.is_shown())
+        self.assertEqual(os.path.normpath(path), os.path.normpath(widget.last_path()))
+        out = self.get_output(widget.Outputs.corpus, widget=widget)
+        self.assertEqual(n_documents, len(out))
+
+    def test_moved_workflow(self):
+        sample = os.path.join(get_sample_corpora_dir(), "andersen.tab")
+        for folder in ("", "data"):
+            with self.subTest(folder=folder), tempfile.TemporaryDirectory() as tmp:
+                tmp = os.path.realpath(tmp)
+                old, new = os.path.join(tmp, "old"), os.path.join(tmp, "new")
+                os.makedirs(os.path.join(old, folder))
+                path = os.path.join(old, folder, "my.tab")
+                shutil.copy(sample, path)
+
+                # file is chosen before the workflow is saved for the first time
+                widget = self.create_widget(OWCorpus)
+                widget.add_path(path)
+                widget.load_file()
+                self.wait_until_finished(widget=widget)
+                with patch.object(widget, "workflowEnv", lambda: {"basedir": old}):
+                    widget.workflowEnvChanged("basedir", old, None)
+                settings = widget.settingsHandler.pack_data(widget)
+                self.assertNotIn("recent_paths", settings)
+                self.assertNotIn("recent_files", settings)
+
+                os.rename(old, new)
+                widget = self._create_with_env(new, settings)
+                self._assert_loaded(widget, os.path.join(new, folder, "my.tab"), 3)
+
+    def test_missing_file(self):
+        path = os.path.abspath("/no/such/folder/my.tab")
+        settings = {"active_path": RecentPath(path, None, None), "__version__": 3}
+        widget = self._create_with_env("/no/such/folder", settings)
+        self._assert_missing(widget)
+        self.assertEqual(path, os.path.normpath(widget.last_path()))
+        self.assertIn("my.tab", widget.file_combo.currentText())
+        self.assertIsNone(widget.title_variable)
+
+        # data on input is used instead of the missing file
+        self.send_signal(
+            widget.Inputs.data, Corpus.from_file("andersen"), widget=widget)
+        self.wait_until_finished(widget=widget)
+        self.assertFalse(widget.Error.file_not_found.is_shown())
+        self.assertIsNotNone(self.get_output(widget.Outputs.corpus, widget=widget))
+
+        self.send_signal(widget.Inputs.data, None, widget=widget)
+        self._assert_missing(widget)
+
+    def test_file_disappears(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "my.tab")
+            shutil.copy(os.path.join(get_sample_corpora_dir(), "andersen.tab"), path)
+            self.widget.add_path(path)
+            self.widget.load_file()
+            self.wait_until_finished()
+            self.assertEqual(3, len(self.get_output(self.widget.Outputs.corpus)))
+        self.widget.load_file()
+        self._assert_missing(self.widget)
+
+    def test_unreadable_file(self):
+        self.wait_until_finished()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "my.xlsx")
+            with open(path, "w", encoding="utf8") as f:
+                f.write("this is not a spreadsheet")
+            self.widget.add_path(path)
+            self.widget.load_file()
+            self.wait_until_finished()
+        self.assertTrue(self.widget.Error.read_file.is_shown())
+        self.assertIsNone(self.get_output(self.widget.Outputs.corpus))
+
+    def test_select_file(self):
+        self.wait_until_finished()
+        combo = self.widget.file_combo
+        self.assertEqual(5, combo.count())
+        # another widget changes the shared list
+        self.widget.recent_paths.reverse()
+        index = [combo.itemText(i).endswith("grimm-tales-selected.tab")
+                 for i in range(combo.count())].index(True)
+        simulate.combobox_activate_index(combo, index)
+        self.wait_until_finished()
+        self.assertEqual("grimm-tales-selected", self.widget.corpus.name)
+        self.assertIn("grimm-tales-selected", combo.currentText())
+        self.assertEqual(5, combo.count())
+
+    def test_browse(self):
+        self.wait_until_finished()
+        path = os.path.join(get_sample_corpora_dir(), "andersen.tab")
+        browse, reload_ = self.widget.file_box.findChildren(QPushButton)
+        with patch(
+            "orangecontrib.text.widgets.owcorpus.QFileDialog.getOpenFileName",
+            return_value=(path, ""),
+        ) as dialog:
+            browse.click()
+            self.wait_until_finished()
+            self.assertEqual("andersen", self.widget.corpus.name)
+            self.assertEqual(
+                os.path.normpath(get_sample_corpora_dir()),
+                os.path.normpath(dialog.call_args[0][2]))
+            self.widget.browse_documentation.click()
+            self.assertEqual(get_sample_corpora_dir(), dialog.call_args[0][2])
+        reload_.click()
+        self.wait_until_finished()
+        self.assertEqual("andersen", self.widget.corpus.name)
+
+    def test_migrate_recent_files(self):
+        def migrated(*files):
+            settings = {"recent_files": list(files), "__version__": 2}
+            return self._create_with_env(tmp, settings)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = os.path.realpath(tmp)
+            widget = migrated("andersen.tab", "book-excerpts.tab")
+            self.assertEqual("andersen", widget.corpus.name)
+            self.assertEqual("sample-corpora", widget.active_path.prefix)
+            self.assertEqual("andersen.tab", widget.recent_paths[0].basename)
+            self.assertEqual(5, len(widget.recent_paths))
+
+            # sample corpus from another computer
+            for path in ("/Users/ana/env/orangecontrib/text/datasets/andersen.tab",
+                         r"C:\Orange\orangecontrib\text\datasets\andersen.tab"):
+                self.assertEqual("andersen", migrated(path).corpus.name)
+
+            widget = migrated("(none)")
+            self.assertEqual("book-excerpts", widget.corpus.name)
+
+            widget = migrated(
+                "/no/such/my.tab", "/no/such/other.tab", "book-excerpts.tab")
+            self._assert_missing(widget)
+            self.assertNotIn(
+                "other.tab", [p.basename for p in widget.recent_paths])
+
+            # own file, now in the folder with the workflow
+            path = os.path.join(tmp, "my.tab")
+            shutil.copy(os.path.join(get_sample_corpora_dir(), "andersen.tab"), path)
+            for old in ("/no/such/my.tab", r"C:\Users\ana\my.tab"):
+                self._assert_loaded(migrated(old, "book-excerpts.tab"), path, 3)
 
 
 if __name__ == "__main__":

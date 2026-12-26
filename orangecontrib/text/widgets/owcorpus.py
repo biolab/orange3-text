@@ -3,7 +3,8 @@ import os
 from typing import List
 
 import numpy as np
-from AnyQt.QtCore import Qt
+from AnyQt.QtCore import QSize, Qt
+from AnyQt.QtWidgets import QFileDialog, QSizePolicy, QStyle
 from Orange.data import Table, StringVariable, Variable
 from Orange.data.io import FileFormat
 from Orange.widgets import gui
@@ -15,6 +16,7 @@ from Orange.widgets.widget import OWWidget, Msg, Input, Output
 from Orange.widgets.utils.concurrent import TaskState, ConcurrentWidgetMixin
 from orangecanvas.gui.utils import disconnected
 from orangewidget.settings import ContextHandler
+from orangewidget.utils.filedialogs import LocalRecentPathsWComboMixin, RecentPath
 
 from orangecontrib.text.corpus import Corpus, get_sample_corpora_dir
 from orangecontrib.text.language import (
@@ -23,7 +25,21 @@ from orangecontrib.text.language import (
     LANG2ISO,
     migrate_language_name,
 )
-from orangecontrib.text.widgets.utils import widgets, QSize
+
+SAMPLE_CORPORA = [
+    "book-excerpts.tab",
+    "grimm-tales-selected.tab",
+    "election-tweets-2016.tab",
+    "friends-transcripts.tab",
+    "andersen.tab",
+]
+SEARCH_PATHS = [("sample-corpora", get_sample_corpora_dir())]
+
+
+def _sample_path(name: str) -> RecentPath:
+    return RecentPath.create(
+        os.path.join(get_sample_corpora_dir(), name), SEARCH_PATHS
+    )
 
 
 class CorpusContextHandler(DomainContextHandler):
@@ -81,7 +97,7 @@ class CorpusContextHandler(DomainContextHandler):
         return int(hashlib.md5(texts.encode("utf-8")).hexdigest(), 16)
 
 
-class OWCorpus(OWWidget, ConcurrentWidgetMixin):
+class OWCorpus(OWWidget, ConcurrentWidgetMixin, LocalRecentPathsWComboMixin):
     name = "Corpus"
     description = "Load a corpus of text documents."
     icon = "icons/TextFile.svg"
@@ -106,20 +122,17 @@ class OWCorpus(OWWidget, ConcurrentWidgetMixin):
                                   key=list(FileFormat.readers.values()).index)))
 
     settingsHandler = CorpusContextHandler()
-    settings_version = 2
+    settings_version = 3
 
-    recent_files = Setting([
-        "book-excerpts.tab",
-        "grimm-tales-selected.tab",
-        "election-tweets-2016.tab",
-        "friends-transcripts.tab",
-        "andersen.tab",
-    ])
+    SEARCH_PATHS = SEARCH_PATHS
+    DefaultRecentPaths = [_sample_path(name) for name in SAMPLE_CORPORA]
+
     used_attrs = ContextSetting([])
     title_variable = ContextSetting("")
     language: str = ContextSetting("en")
 
     class Error(OWWidget.Error):
+        file_not_found = Msg("File not found.")
         read_file = Msg("Can't read file ({})")
         no_text_features_used = Msg("At least one text feature must be used.")
         corpus_without_text_features = Msg("Corpus doesn't have any textual features.")
@@ -127,19 +140,25 @@ class OWCorpus(OWWidget, ConcurrentWidgetMixin):
     def __init__(self):
         OWWidget.__init__(self)
         ConcurrentWidgetMixin.__init__(self)
+        LocalRecentPathsWComboMixin.__init__(self)
 
         self.corpus = None
 
         # Browse file box
-        fbox = gui.widgetBox(self.controlArea, "Corpus file", orientation=0)
-        self.file_widget = widgets.FileWidget(
-            recent_files=self.recent_files, icon_size=(16, 16),
-            on_open=self.open_file, dialog_format=self.dlgFormats,
-            dialog_title='Open Orange Document Corpus',
-            reload_label='Reload', browse_label='Browse',
-            allow_empty=False, minimal_width=250,
-        )
-        fbox.layout().addWidget(self.file_widget)
+        self.file_box = gui.hBox(self.controlArea, "Corpus file")
+        self.file_combo.setMinimumWidth(250)
+        self.file_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.file_combo.activated[int].connect(self._on_file_selected)
+        self.file_box.layout().addWidget(self.file_combo)
+        for label, icon, callback in (
+            ("Browse", QStyle.SP_DirOpenIcon, lambda: self.browse_file()),
+            ("Reload", QStyle.SP_BrowserReload, self.load_file),
+        ):
+            button = gui.button(
+                self.file_box, self, label, callback=callback, autoDefault=False
+            )
+            button.setIcon(self.style().standardIcon(icon))
+            button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
 
         # dropdown to select title variable
         self.title_model = DomainModel(
@@ -193,13 +212,11 @@ class OWCorpus(OWWidget, ConcurrentWidgetMixin):
         box = gui.hBox(self.controlArea)
         self.browse_documentation = gui.button(
             box, self, "Browse documentation corpora",
-            callback=lambda: self.file_widget.browse(
-                get_sample_corpora_dir()),
+            callback=lambda: self.browse_file(get_sample_corpora_dir()),
             autoDefault=False,
         )
 
-        # load first file
-        self.file_widget.select(0)
+        self.load_file()
 
     def sizeHint(self):
         return QSize(400, 300)
@@ -209,13 +226,41 @@ class OWCorpus(OWWidget, ConcurrentWidgetMixin):
         have_data = data is not None
 
         # Enable/Disable command when data from input
-        self.file_widget.setEnabled(not have_data)
+        self.file_box.setEnabled(not have_data)
         self.browse_documentation.setEnabled(not have_data)
 
         if have_data:
             self.open_file(data=data)
         else:
-            self.file_widget.reload()
+            self.load_file()
+
+    def _on_file_selected(self, index):
+        # The list of recent files is shared between widgets and may have changed
+        # since the combo was filled, so identify the file by path, not by index
+        self.add_path(self.file_combo.itemData(index, Qt.ToolTipRole))
+        self.load_file()
+
+    def browse_file(self, start_dir=None):
+        if start_dir is None:
+            start_dir = os.path.dirname(self.last_path() or "")
+            if not os.path.exists(start_dir):
+                start_dir = os.path.expanduser("~/")
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Open Orange Document Corpus", start_dir, self.dlgFormats
+        )
+        if path:
+            self.add_path(path)
+            self.load_file()
+
+    def load_file(self):
+        self.set_file_list()
+        self.open_file(self.last_path())
+
+    def workflowEnvChanged(self, key, value, oldvalue):
+        """Update the path relative to the workflow, e.g. when it is saved"""
+        super().workflowEnvChanged(key, value, oldvalue)
+        if key == "basedir":
+            self.update_active_path()
 
     @staticmethod
     def _load_corpus(path: str, data: Table, state: TaskState) -> Corpus:
@@ -238,7 +283,17 @@ class OWCorpus(OWWidget, ConcurrentWidgetMixin):
             self.used_attrs_model.rowsRemoved, self.update_feature_selection
         ):
             self.used_attrs_model[:] = []
+        if data is None and path and not os.path.exists(path):
+            self._clear_corpus()
+            self.Error.file_not_found()
+            return
         self.start(self._load_corpus, path, data)
+
+    def _clear_corpus(self):
+        self.corpus = None
+        self.title_model.set_domain(None)
+        self.title_variable = None
+        self.Outputs.corpus.send(None)
 
     def on_done(self, corpus: Corpus) -> None:
         self.corpus = corpus
@@ -264,6 +319,7 @@ class OWCorpus(OWWidget, ConcurrentWidgetMixin):
 
     def on_exception(self, ex: Exception) -> None:
         if isinstance(ex, BaseException):
+            self._clear_corpus()
             self.Error.read_file(str(ex))
         else:
             raise ex
@@ -362,13 +418,43 @@ class OWCorpus(OWWidget, ConcurrentWidgetMixin):
         if self.corpus is not None:
             domain = self.corpus.domain
             self.report_items('Corpus', (
-                ("File", self.file_widget.get_selected_filename()),
+                ("File", self.last_path()),
                 ("Documents", len(self.corpus)),
                 ("Used text features", describe(self.used_attrs_model)),
                 ("Ignored text features", describe(self.unused_attrs_model)),
                 ('Other features', describe(domain.attributes)),
                 ('Target', describe(domain.class_vars)),
             ))
+
+    @classmethod
+    def migrate_settings(cls, settings, version):
+        if (version or 0) < 3 and "recent_files" in settings:
+            files = [f for f in settings.pop("recent_files") if f != "(none)"]
+            paths = [cls._migrate_path(f) for f in files]
+            if paths:
+                settings["active_path"] = paths[0]
+                # files of other users, which don't exist here, are of no use
+                cls.merge_paths(
+                    paths[:1] + [p for p in paths[1:] if os.path.exists(p.abspath)]
+                )
+
+    @staticmethod
+    def _migrate_path(path: str) -> RecentPath:
+        """
+        Sample corpora were stored as file names, or, if chosen in a file
+        dialog, as absolute paths, which may come from another computer.
+        """
+        if os.path.isabs(path) and os.path.exists(path):
+            return RecentPath.create(path, SEARCH_PATHS)
+        # paths from Windows must be split into folders on other systems, too
+        path = path.replace("\\", "/")
+        *folders, name = path.split("/")
+        if (
+            (not folders or folders[-3:] == ["orangecontrib", "text", "datasets"])
+            and os.path.exists(os.path.join(get_sample_corpora_dir(), name))
+        ):
+            return _sample_path(name)
+        return RecentPath(path, None, None)
 
     @classmethod
     def migrate_context(cls, context, version):
