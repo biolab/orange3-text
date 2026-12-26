@@ -30,6 +30,8 @@ Load a corpus of text documents, (optionally) tagged with categories, or change 
 
 You can drag and drop features between the two boxes and also change the order in which they appear.
 
+To share a workflow together with its data, keep the data file in the same folder as the workflow, or in its subfolder. **Corpus** will then find the file even if the folder is moved to another place or computer. If the file cannot be found, the widget reports an error and outputs no data.
+
 Example
 -------
 
