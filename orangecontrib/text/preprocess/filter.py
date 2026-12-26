@@ -4,7 +4,6 @@ import os
 import re
 
 import numpy as np
-from gensim import corpora
 from nltk.corpus import stopwords
 
 from Orange.data.io import detect_encoding
@@ -14,6 +13,7 @@ from orangecontrib.text import Corpus
 from orangecontrib.text.language import ISO2LANG, LANG2ISO
 from orangecontrib.text.misc import wait_nltk_data
 from orangecontrib.text.preprocess import TokenizedPreprocessor
+from orangecontrib.text.preprocess.dictionary import Dictionary
 
 __all__ = ['BaseTokenFilter', 'StopwordsFilter', 'LexiconFilter',
            'RegexpFilter', 'FrequencyFilter', 'MostFrequentTokensFilter',
@@ -246,7 +246,7 @@ class FrequencyFilter(FitDictionaryFilter):
 
     def _fit(self, corpus: Corpus):
         self._corpus_len = len(corpus)
-        self._dictionary = corpora.Dictionary(corpus.tokens)
+        self._dictionary = Dictionary(corpus.tokens)
         self._dictionary.filter_extremes(self.min_df, self.max_df, None)
         self._lexicon = set(self._dictionary.token2id.keys())
 
@@ -276,7 +276,7 @@ class MostFrequentTokensFilter(FitDictionaryFilter):
         self._keep_n = keep_n
 
     def _fit(self, corpus: Corpus):
-        self._dictionary = corpora.Dictionary(corpus.tokens)
+        self._dictionary = Dictionary(corpus.tokens)
         self._dictionary.filter_extremes(0, 1, self._keep_n)
         self._lexicon = set(self._dictionary.token2id.keys())
 

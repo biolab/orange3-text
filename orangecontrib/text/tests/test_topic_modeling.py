@@ -1,9 +1,13 @@
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 from orangecontrib.text import vectorization
-from orangecontrib.text.topics import LdaWrapper, HdpWrapper, LsiWrapper, NmfWrapper
+from orangecontrib.text.topics import LdaWrapper, LsiWrapper, NmfWrapper
+from orangecontrib.text.topics.coherence import coherence_cv
+from orangecontrib.text.topics.topics import bow_matrix
+from orangecontrib.text.vectorization import BowVectorizer
 from orangecontrib.text.corpus import Corpus
 from orangecontrib.text import preprocess
 from orangecontrib.text.tag import AveragedPerceptronTagger
@@ -117,22 +121,87 @@ class LDATests(unittest.TestCase, BaseTests):
         np.testing.assert_array_equal(corpus1.X, corpus2.X)
 
 
-class HdpTest(unittest.TestCase, BaseTests):
-    def setUp(self):
-        self.corpus = Corpus.from_file('deerwester')
-        self.model = HdpWrapper()
-
-
 class LsiTest(unittest.TestCase, BaseTests):
     def setUp(self):
         self.corpus = Corpus.from_file('deerwester')
         self.model = LsiWrapper(num_topics=5)
+
+    def test_singular_vectors(self):
+        X = BowVectorizer().transform(self.corpus).X.toarray()
+        _, s, _ = np.linalg.svd(X)
+        self.model.fit_transform(self.corpus)
+        np.testing.assert_allclose(
+            np.linalg.norm(self.model.doc_topic, axis=0), s[:5])
+
+    def test_rank_lower_than_num_topics(self):
+        model = LsiWrapper(num_topics=10)
+        topics = model.fit_transform(self.corpus)
+        self.assertEqual(9, model.actual_topics)
+        self.assertEqual((9, 9), topics.X.shape)
+        self.assertEqual(([], []), model.get_top_words_by_id(9))
 
 
 class NmfTest(unittest.TestCase, BaseTests):
     def setUp(self):
         self.corpus = Corpus.from_file('deerwester')
         self.model = NmfWrapper(num_topics=5)
+
+
+class TestTermMatrix(unittest.TestCase):
+    def setUp(self):
+        self.corpus = Corpus.from_file('deerwester')
+
+    def test_transform_new_documents(self):
+        for wrapper in (LdaWrapper, LsiWrapper, NmfWrapper):
+            with self.subTest(wrapper.name):
+                model = wrapper(num_topics=3)
+                expected = model.fit_transform(self.corpus).X
+                np.testing.assert_allclose(
+                    model.transform(self.corpus[2:5]).X, expected[2:5], atol=1e-3)
+
+    def test_uses_bow_features(self):
+        bow = BowVectorizer(wglobal=BowVectorizer.IDF).transform(self.corpus)
+        X, names = bow_matrix(bow)
+        self.assertEqual([a.name for a in bow.domain.attributes], names)
+        np.testing.assert_array_equal(X.toarray(), bow.X.toarray())
+
+    def test_normalized(self):
+        for wrapper in (LdaWrapper, NmfWrapper):
+            with self.subTest(wrapper.name):
+                model = wrapper(num_topics=3)
+                model.fit_transform(self.corpus)
+                np.testing.assert_allclose(model.components.sum(axis=1), 1)
+                np.testing.assert_allclose(model.doc_topic.sum(axis=1), 1)
+
+
+class TestCoherence(unittest.TestCase):
+    def test_same_as_gensim(self):
+        texts = [d.split() for d in ("a b c d", "a b c", "c d e", "e f", "a f g h")]
+        topics = [["a", "b", "c"], ["e", "f", "d"]]
+        # computed with gensim 4.4.0, CoherenceModel(..., coherence="c_v")
+        self.assertAlmostEqual(0.6439530, coherence_cv(topics, texts), 6)
+        self.assertAlmostEqual(
+            0.4620385, coherence_cv(topics, texts, window_size=2), 6)
+
+    def test_long_document(self):
+        text = list("abcdefgh" * 400) + list("xyz" * 500)
+        topics = [["a", "b", "x"], ["y", "z", "h"]]
+        with patch("orangecontrib.text.topics.coherence.CHUNK_SIZE", 10 ** 6):
+            expected = coherence_cv(topics, [text])
+        self.assertAlmostEqual(expected, coherence_cv(topics, [text]))
+        with patch("orangecontrib.text.topics.coherence.FLUSH_SIZE", 1):
+            self.assertAlmostEqual(expected, coherence_cv(topics, [text]))
+
+    def test_unknown_words(self):
+        self.assertTrue(np.isnan(coherence_cv([["x"]], [["a"]])))
+        self.assertTrue(np.isnan(coherence_cv([], [["a"]])))
+
+    def test_ngrams_and_pos_tags(self):
+        corpus = AveragedPerceptronTagger()(Corpus.from_file('deerwester'))
+        corpus.ngram_range = (1, 2)
+        model = LsiWrapper(num_topics=2)
+        model.fit_transform(corpus)
+        self.assertFalse(np.isnan(model.coherence(corpus)))
 
 
 if __name__ == "__main__":

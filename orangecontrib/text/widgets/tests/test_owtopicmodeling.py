@@ -35,7 +35,7 @@ class TestTopicModeling(WidgetTest):
         self.send_signal(w.Inputs.corpus, self.corpus, widget=w)
 
         output2 = self.get_output(w.Outputs.selected_topic, widget=w)
-        # gensim uses quicksort, so sorting is unstable
+        # do not depend on the order of words with equal weights
         m1 = output1.metas[output1.metas[:, 0].argsort()]
         m2 = output2.metas[output2.metas[:, 0].argsort()]
         # test words and weights separately, weights are not exactly equal
@@ -81,17 +81,29 @@ class TestTopicModeling(WidgetTest):
         self.assertEqual(0, widget.method_index)
         self.assertEqual("Latent Dirichlet Allocation", widget.model.name)
 
-        # 2 is unchanged - still HDP
-        settings = {"__version__": 1, "method_index": 2}
-        widget = self.create_widget(OWTopicModeling, stored_settings=settings)
-        self.assertEqual(2, widget.method_index)
-        self.assertEqual("Hierarchical Dirichlet Process", widget.model.name)
+        self.assertFalse(widget.Warning.hdp_replaced.is_shown())
 
-        # 2 is unchanged - still NMF
-        settings = {"__version__": 1, "method_index": 3}
-        widget = self.create_widget(OWTopicModeling, stored_settings=settings)
-        self.assertEqual(3, widget.method_index)
-        self.assertEqual("Negative Matrix Factorization", widget.model.name)
+    def test_migrate_settings_hdp(self):
+        for version in (1, 2):
+            # 2 used to be HDP, which was removed in version 3
+            settings = {"__version__": version, "method_index": 2,
+                        "hdp": {"gamma": 1}, "selection": 3}
+            widget = self.create_widget(OWTopicModeling, stored_settings=settings)
+            self.assertEqual("Latent Dirichlet Allocation", widget.model.name)
+            self.assertTrue(widget.Warning.hdp_replaced.is_shown())
+            self.assertIsNone(widget.selection)
+
+            # warn only the first time
+            settings = widget.settingsHandler.pack_data(widget)
+            widget = self.create_widget(OWTopicModeling, stored_settings=settings)
+            self.assertFalse(widget.Warning.hdp_replaced.is_shown())
+
+            # 3 used to be NMF
+            settings = {"__version__": version, "method_index": 3}
+            widget = self.create_widget(OWTopicModeling, stored_settings=settings)
+            self.assertEqual(2, widget.method_index)
+            self.assertEqual("Negative Matrix Factorization", widget.model.name)
+            self.assertFalse(widget.Warning.hdp_replaced.is_shown())
 
 
 if __name__ == "__main__":

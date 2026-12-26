@@ -1,18 +1,11 @@
-import inspect
-from collections import Counter
-from warnings import warn
-
-from gensim import matutils
 import numpy as np
-from gensim.corpora import Dictionary
-from gensim.models.callbacks import Metric
+import scipy.sparse as sp
 
 from Orange.data import StringVariable, ContinuousVariable, Domain
 from Orange.data.table import Table
 from Orange.util import dummy_callback
 
-from orangecontrib.text.corpus import Corpus
-from gensim.matutils import Sparse2Corpus
+from orangecontrib.text.topics.coherence import coherence_cv
 from orangecontrib.text.vectorization import BowVectorizer
 
 MAX_WORDS = 1000
@@ -38,71 +31,76 @@ class Topics(Table):
         return t
 
 
-class GensimProgressCallback(Metric):
+def bow_matrix(corpus):
     """
-    Callback to report the progress
-    This callback is a hack since Metric class is made to measure metrics.
-    Metric is used since it is the only sort of callback accepted by topic models.
+    Bag of words for topic models. Uses bag-of-words features if the corpus
+    already has them, otherwise computes counts. Words that do not appear in
+    the corpus are skipped.
+
+    Returns
+    -------
+    Sparse document-term matrix and a list of words
     """
-    def __init__(self, callback_fun):
-        self.callback_fun = callback_fun
-        self.epochs = 0
-        # parameters required by Gensim Metric
-        self.logger = "shell"
-        self.title = "Progress"
+    def bow_features(corpus):
+        return [i for i, attribute in enumerate(corpus.domain.attributes)
+                if 'bow-feature' in attribute.attributes]
 
-    def get_value(self, model, *args, **kwargs):
-        """ get_value is called on every epoch - pass """
-        self.epochs += 1
-        self.callback_fun(self.epochs / model.passes)
-        return self.epochs / model.passes
-
-
-def infer_ngrams_corpus(corpus, return_dict=False):
-
-    bow_features = [
-        (i, attribute.name) for i, attribute in enumerate(corpus.domain.attributes)
-        if 'bow-feature' in attribute.attributes
-    ]
-
-    if len(bow_features) == 0:
+    columns = bow_features(corpus)
+    if not columns:
         corpus = BowVectorizer().transform(corpus)
-        bow_features = [
-            (i, attribute.name) for i, attribute in enumerate(corpus.domain.attributes)
-            if 'bow-feature' in attribute.attributes
-        ]
+        columns = bow_features(corpus)
 
-    feature_presence = corpus.X.sum(axis=0)
-    keep = [(i, a) for i, a in bow_features if feature_presence[0, i] > 0]
-    # sort features by the order in the dictionary
-    dictionary = Dictionary(corpus.ngrams_iterator(include_postags=False),
-                            prune_at=None)
-    idx_of_keep = np.argsort([dictionary.token2id[a] for _, a in keep])
-    keep = [keep[i][0] for i in idx_of_keep]
-    result = []
-    if len(dictionary) > 0:
-        result = Sparse2Corpus(corpus.X[:, keep].T)
-
-    return (result, dictionary) if return_dict else result
+    X = sp.csc_matrix(corpus.X)[:, columns]
+    keep = np.flatnonzero(np.asarray(X.sum(axis=0)).ravel() > 0)
+    names = [corpus.domain.attributes[columns[i]].name for i in keep]
+    return X[:, keep].tocsr().astype(float), names
 
 
-class GensimWrapper:
+def normalize_rows(x):
+    """ Scale rows to sum to 1; keep rows with only zeros """
+    sums = x.sum(axis=1, keepdims=True)
+    return np.divide(x, sums, out=np.zeros_like(x, dtype=float), where=sums > 0)
+
+
+class TopicModel:
+    """
+    Base class for topic models. Subclasses implement `_fit`, which sets
+    `components` (a topic-word matrix), and `_transform`, which returns a
+    document-topic matrix.
+    """
     name = NotImplemented
-    Model = NotImplemented
-    num_topics = NotImplemented
+    # stored in the output and used by other widgets (e.g. Word Cloud), also
+    # with data saved in previous versions; do not change
+    method_name = NotImplemented
     has_negative_weights = False    # whether words can negatively contribute
     # to a topic
 
-    def __init__(self, **kwargs):
-        for k, v in kwargs.items():
-            setattr(self, k, v)
-        self.kwargs = kwargs
+    def __init__(self, num_topics=10):
+        self.num_topics = num_topics
+        self._reset()
+
+    def _reset(self):
         self.model = None
+        self.components = None
+        self.feature_names = []
         self.topic_names = []
-        self.n_words = 0
         self.doc_topic = None
         self.tokens = None
-        self.actual_topics = None
+
+    def _fit(self, X, on_progress):
+        raise NotImplementedError
+
+    def _transform(self, X):
+        raise NotImplementedError
+
+    @property
+    def n_words(self):
+        return len(self.feature_names)
+
+    @property
+    def actual_topics(self):
+        """ Number of topics found; can be lower than requested """
+        return 0 if self.components is None else len(self.components)
 
     def fit(self, corpus, on_progress=dummy_callback):
         """ Train the model with the corpus.
@@ -110,38 +108,34 @@ class GensimWrapper:
         Args:
             corpus (Corpus): A corpus to learn topics from.
         """
-        ngrams_corpus, dictionary = infer_ngrams_corpus(corpus, return_dict=True)
-        if len(dictionary) == 0:
-            return None
-        model_kwars = self.kwargs
-        if "callbacks" in inspect.getfullargspec(self.Model).args:
-            # if method support callbacks use progress callback to report progress
-            # at time of writing this code only LDA support callbacks
-            model_kwars = dict(
-                model_kwars, callbacks=[GensimProgressCallback(on_progress)]
-            )
+        self._reset()
+        X, feature_names = bow_matrix(corpus)
+        if X.shape[1] == 0:
+            return
+        self.feature_names = feature_names
+        self._fit(X, on_progress)
+        self.topic_names = [f'Topic {i + 1}' for i in range(self.actual_topics)]
 
-        self.model = self.Model(
-            corpus=ngrams_corpus, id2word=dictionary, **model_kwars
+    def _term_matrix(self, corpus):
+        """ Document-term matrix with the same columns as in training """
+        X, names = bow_matrix(corpus)
+        if names == self.feature_names:
+            return X
+        index = {name: i for i, name in enumerate(self.feature_names)}
+        known = [(i, index[name]) for i, name in enumerate(names) if name in index]
+        source, target = np.array(known, dtype=int).reshape(-1, 2).T
+        X = X[:, source].tocoo()
+        return sp.csr_matrix(
+            (X.data, (X.row, target[X.col])), shape=(X.shape[0], self.n_words)
         )
-        self.n_words = ngrams_corpus.sparse.shape[0]
-        self.topic_names = ['Topic {}'.format(i+1) for i in range(self.num_topics)]
-
-    def dummy_method(self, *args, **kwargs):
-        pass
 
     def transform(self, corpus):
         """ Create a table with topics representation. """
-        topics = self.model[infer_ngrams_corpus(corpus)]
-        self.actual_topics = self.model.get_topics().shape[0]
-        matrix = matutils.corpus2dense(
-            topics, num_docs=len(corpus), num_terms=self.num_topics
-        ).T.astype(np.float64)
-        corpus = corpus.extend_attributes(
-            matrix[:, :self.actual_topics],
-            self.topic_names[:self.actual_topics]
-        )
-        self.doc_topic = matrix[:, :self.actual_topics]
+        if self.components is None:
+            raise ValueError("Corpus contains no tokens")
+        matrix = np.asarray(self._transform(self._term_matrix(corpus)), dtype=float)
+        corpus = corpus.extend_attributes(matrix, self.topic_names)
+        self.doc_topic = matrix
         self.tokens = corpus.tokens
         corpus.store_tokens(self.tokens)
         return corpus
@@ -150,8 +144,13 @@ class GensimWrapper:
         self.fit(corpus, **kwargs)
         return self.transform(corpus)
 
+    def coherence(self, corpus, num_of_words=20):
+        """ C_v coherence of topics """
+        texts = corpus.ngrams_iterator(' ', include_postags=True)
+        return coherence_cv(self._topics_words(num_of_words), texts)
+
     def get_topics_table_by_id(self, topic_id):
-        """ Transform topics from gensim model to table. """
+        """ Transform topics to table. """
         words = self._topics_words(MAX_WORDS)
         weights = self._topics_weights(MAX_WORDS)
         if topic_id >= len(words):
@@ -164,17 +163,16 @@ class GensimWrapper:
         data[:, 1] = weights[topic_id]
 
         metas = [StringVariable(self.topic_names[topic_id]),
-                 ContinuousVariable("Topic {} weights".format(topic_id + 1))]
+                 ContinuousVariable(f"Topic {topic_id + 1} weights")]
         metas[-1]._out_format = '%.2e'
 
         domain = Domain([], metas=metas)
         t = Topic.from_numpy(
             domain, X=np.zeros((num_words, 0)), metas=data, W=data[:, 1]
         )
-        t.name = "Topic {}".format(topic_id + 1)
+        t.name = f"Topic {topic_id + 1}"
 
-        # needed for coloring in word cloud
-        t.attributes["topic-method-name"] = self.model.__class__.__name__
+        t.attributes["topic-method-name"] = self.method_name
         return t
 
     @staticmethod
@@ -193,7 +191,7 @@ class GensimWrapper:
             num_tokens
 
     def get_all_topics_table(self):
-        """ Transform all topics from gensim model to table. """
+        """ Transform all topics to table. """
         all_words = self._topics_words(self.n_words)
         all_weights = self._topics_weights(self.n_words)
         sorted_words = sorted(all_words[0])
@@ -205,7 +203,7 @@ class GensimWrapper:
             X.append(weights)
         X = np.array(X)
 
-        # take only first n_topics; e.g. when user requested 10, but gensim
+        # take only first n_topics; e.g. when user requested 10, but LSI
         # returns only 9 — when the rank is lower than num_topics requested
         names = np.array(self.topic_names[:n_topics], dtype=object)[:, None]
 
@@ -234,17 +232,16 @@ class GensimWrapper:
             return [], []
         return topics[topic_id], weights[topic_id]
 
+    def _top_indices(self, num_of_words):
+        weights = np.abs(self.components)
+        return np.argsort(-weights, axis=1, kind="stable")[:, :num_of_words]
+
     def _topics_words(self, num_of_words):
         """ Returns list of list of topic words. """
-        x = self.model.show_topics(self.num_topics, num_of_words, formatted=False)
-        # `show_topics` method return a list of `(topic_number, topic)` tuples,
-        # where `topic` is a list of `(word, probability)` tuples.
-        return [[i[0] for i in topic[1]] for topic in x]
+        return [[self.feature_names[i] for i in indices]
+                for indices in self._top_indices(num_of_words)]
 
     def _topics_weights(self, num_of_words):
         """ Returns list of list of topic weights. """
-        topics = self.model.show_topics(self.num_topics, num_of_words,
-                                        formatted=False)
-        # `show_topics` method return a list of `(topic_number, topic)` tuples,
-        # where `topic` is a list of `(word, probability)` tuples.
-        return [[i[1] for i in t[1]] for t in topics]
+        return [list(topic[indices]) for topic, indices in
+                zip(self.components, self._top_indices(num_of_words))]
