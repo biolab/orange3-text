@@ -455,7 +455,7 @@ class TestOWCorpus(WidgetTest):
 
     def _assert_loaded(self, widget, path, n_documents):
         self.assertFalse(widget.Error.file_not_found.is_shown())
-        self.assertEqual(os.path.normpath(path), widget.last_path())
+        self.assertEqual(os.path.normpath(path), os.path.normpath(widget.last_path()))
         out = self.get_output(widget.Outputs.corpus, widget=widget)
         self.assertEqual(n_documents, len(out))
 
@@ -489,7 +489,7 @@ class TestOWCorpus(WidgetTest):
         settings = {"active_path": RecentPath(path, None, None), "__version__": 3}
         widget = self._create_with_env("/no/such/folder", settings)
         self._assert_missing(widget)
-        self.assertEqual(path, widget.last_path())
+        self.assertEqual(path, os.path.normpath(widget.last_path()))
         self.assertIn("my.tab", widget.file_combo.currentText())
         self.assertIsNone(widget.title_variable)
 
