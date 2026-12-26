@@ -13,7 +13,7 @@ Detect & remove duplicates from a corpus.
 - Duplicates Cluster: Documents belonging to selected cluster.
 - Corpus: Corpus with appended cluster labels.
 
-**Duplicate Detection** uses clustering to find duplicates in the corpus. It is great with the [Twitter](twitter-widget.md) widget for removing retweets and other similar documents.
+**Duplicate Detection** uses clustering to find duplicates in the corpus. It is great for removing reposts, such as retweets, and other similar documents.
 
 To set the level of similarity, drag the line vertical line left or right in the visualization. The further left the line, the more similar the documents have to be in order to be considered duplicates. You can also set the threshold manually in the control area.
 

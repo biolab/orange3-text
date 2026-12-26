@@ -32,7 +32,7 @@ To use the widget, you must enter [your own API key](https://developer.nytimes.c
 Example
 -------
 
-**NYTimes** is a data retrieving widget, similar to [Twitter](twitter-widget.md) and [Wikipedia](wikipedia-widget.md). As it can retrieve geolocations, that is geographical locations the article mentions, it is great in combination with [Document Map](docmap.md) widget.
+**NYTimes** is a data retrieving widget, similar to [The Guardian](guardian-widget.md) and [Wikipedia](wikipedia-widget.md). As it can retrieve geolocations, that is geographical locations the article mentions, it is great in combination with [Document Map](docmap.md) widget.
 
 ![](images/NYTimes-Example1.png)
 

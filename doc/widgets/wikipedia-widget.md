@@ -31,4 +31,4 @@ This is a simple example, where we use **Wikipedia** and retrieve the articles o
 
 ![](images/Wikipedia-Example.png)
 
-Wikipedia works just like any other corpus widget ([NY Times](nytimes.md), [Twitter](twitter-widget.md)) and can be used accordingly.
+Wikipedia works just like any other corpus widget ([NY Times](nytimes.md), [The Guardian](guardian-widget.md)) and can be used accordingly.

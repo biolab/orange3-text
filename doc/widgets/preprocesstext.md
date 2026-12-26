@@ -75,8 +75,8 @@ In the first example we will observe the effects of preprocessing on our text. W
 
 ![](images/Preprocess-Text-Example1.png)
 
-The second example is slightly more complex. We first acquired our data with [Twitter](twitter-widget.md) widget. We quired the internet for tweets from users @HillaryClinton and @realDonaldTrump and got their tweets from the past two weeks, 242 in total.
+The second example is slightly more complex. The data are 242 tweets by @HillaryClinton and @realDonaldTrump from 2016. The screenshot shows them loaded with the Twitter widget, which is no longer available. For a similar workflow, load *election-tweets-2016.tab* with [Corpus](corpus-widget.md) instead.
 
 ![](images/Preprocess-Text-Example2.png)
 
-In **Preprocess Text** there's *Tweet* tokenization available, which retains hashtags, emojis, mentions and so on. However, this tokenizer doesn't get rid of punctuation, thus we expanded the Regexp filtering with symbols that we wanted to get rid of. We ended up with word-only tokens, which we displayed in [Word Cloud](wordcloud.md). Then we created a schema for predicting author based on tweet content, which is explained in more details in the documentation for [Twitter](twitter-widget.md) widget.
+In **Preprocess Text** there's *Tweet* tokenization available, which retains hashtags, emojis, mentions and so on. However, this tokenizer doesn't get rid of punctuation, thus we expanded the Regexp filtering with symbols that we wanted to get rid of. We ended up with word-only tokens, which we displayed in [Word Cloud](wordcloud.md). Then we created a schema for predicting the author from the content of the tweet: in **Select Columns** we set *Author* as the target variable, and in **Test & Score** we evaluated logistic regression.

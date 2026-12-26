@@ -14,13 +14,11 @@ Widgets
    widgets/guardian-widget
    widgets/nytimes
    widgets/pubmed
-   widgets/twitter-widget
    widgets/wikipedia-widget
    widgets/preprocesstext
    widgets/bagofwords-widget
    widgets/documentembedding
    widgets/sentimentanalysis
-   widgets/tweetprofiler
    widgets/topicmodelling-widget
    widgets/LDAvis
    widgets/corpusviewer
@@ -46,7 +44,6 @@ Scripting
 
    scripting/corpus.rst
    scripting/preprocess.rst
-   scripting/twitter.rst
    scripting/nyt.rst
    scripting/guardian.rst
    scripting/wikipedia.rst

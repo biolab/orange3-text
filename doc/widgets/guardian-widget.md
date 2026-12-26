@@ -27,7 +27,7 @@ Fetching data from [The Guardian Open Platform](http://open-platform.theguardian
 Example
 -------
 
-**Guardian** can be used just like any other data retrieval widget in Orange, namely [NY Times](nytimes.md), [Wikipedia](wikipedia-widget.md), [Twitter](twitter-widget.md) or [PubMed](pubmed.md).
+**Guardian** can be used just like any other data retrieval widget in Orange, namely [NY Times](nytimes.md), [Wikipedia](wikipedia-widget.md) or [PubMed](pubmed.md).
 
 We will retrieve 240 articles mentioning *slovenia* between september 2017 and september 2018. The text will include article headline and content. Upon pressing *Search*, the articles will be retrieved.
 

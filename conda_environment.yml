@@ -16,7 +16,6 @@ dependencies:
 - recommonmark
 
 - pip:
-  - tweepy
   - simhash
   - wikipedia
   - Sphinx
