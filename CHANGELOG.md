@@ -3,7 +3,9 @@ Change Log
 
 [next] - TBA
 ------------
-* ...
+##### Removed
+* Twitter - Remove the widget; the X (Twitter) API no longer offers free retrieval of tweets
+* Tweet Profiler - Remove the widget; it sent texts to an outdated server
 
 [1.15.0] - 2023-11-17
 --------------------

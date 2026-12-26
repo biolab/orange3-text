@@ -45,16 +45,6 @@
     "keywords": []
    },
    {
-    "text": "Twitter",
-    "doc": "widgets/twitter-widget.md",
-    "icon": "../orangecontrib/text/widgets/icons/Twitter.svg",
-    "background": "light-blue",
-    "keywords": [
-     "twitter",
-     "tweet"
-    ]
-   },
-   {
     "text": "Wikipedia",
     "doc": "widgets/wikipedia-widget.md",
     "icon": "../orangecontrib/text/widgets/icons/Wikipedia.svg",
@@ -104,15 +94,6 @@
     "background": "light-blue",
     "keywords": [
      "emotion"
-    ]
-   },
-   {
-    "text": "Tweet Profiler",
-    "doc": "widgets/tweetprofiler.md",
-    "icon": "../orangecontrib/text/widgets/icons/TweetProfiler.svg",
-    "background": "light-blue",
-    "keywords": [
-     "Twitter"
     ]
    },
    {

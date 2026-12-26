@@ -28,7 +28,6 @@ simhash >=1.11
 shapely >=2.0
 six
 tokenizers <1
-tweepy >=4.0.0
 ufal.udpipe >=1.2.0.3
 trimesh >=3.9.8  # required by alphashape
 wikipedia
