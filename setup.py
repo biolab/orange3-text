@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 
 import os
+import runpy
 import subprocess
 import warnings
 from unittest import TestSuite
@@ -98,10 +99,8 @@ def get_version_info():
     elif os.path.exists('orangecontrib/text/version.py'):
         # must be a source distribution, use existing version file
         # load it as a separate module to not load orangecontrib/text/__init__.py
-        from importlib.machinery import SourceFileLoader
-        version = SourceFileLoader('orangecontrib.text.version',
-                                   'orangecontrib/text/version.py').load_module()
-        GIT_REVISION = version.git_revision
+        version = runpy.run_path('orangecontrib/text/version.py')
+        GIT_REVISION = version['git_revision']
     else:
         GIT_REVISION = "Unknown"
 
