@@ -8,7 +8,6 @@ import itertools
 from unittest.mock import patch, Mock
 
 import nltk
-from gensim import corpora
 from lemmagen3 import Lemmatizer
 from nltk.corpus import stopwords
 from requests.exceptions import ConnectionError
@@ -582,7 +581,7 @@ class FilteringTests(unittest.TestCase):
         self.assertEqual(len(corpus.used_preprocessor.preprocessors), 2)
 
     def assertFrequencyRange(self, corpus, min_fr, max_fr):
-        dictionary = corpora.Dictionary(corpus.tokens)
+        dictionary = preprocess.Dictionary(corpus.tokens)
         self.assertTrue(all(min_fr <= fr <= max_fr
                             for fr in dictionary.dfs.values()))
 

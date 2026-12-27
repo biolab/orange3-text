@@ -73,17 +73,18 @@ class OWBaseVectorizer(OWWidget, ConcurrentWidgetMixin, openclass=True):
         box.layout().setContentsMargins(4, 4, 4, 4)  # same than other widgets
         self.controlArea.layout().addWidget(box)
 
-        output_layout = gui.hBox(self.controlArea)
+        self._add_hide_checkbox()
+        gui.auto_commit(self.buttonsArea, self, "autocommit", "Commit")
+        self.update_method()
+
+    def _add_hide_checkbox(self):
         gui.checkBox(
-            output_layout,
+            gui.hBox(self.controlArea),
             self,
             "hidden_cb",
             "Hide bow attributes",
             callback=self.commit.deferred,
         )
-
-        gui.auto_commit(self.buttonsArea, self, "autocommit", "Commit")
-        self.update_method()
 
     @Inputs.corpus
     def set_data(self, data):

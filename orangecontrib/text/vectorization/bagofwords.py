@@ -25,10 +25,11 @@ from collections import OrderedDict
 from functools import partial
 
 import numpy as np
+import scipy.sparse as sp
 from Orange.util import dummy_callback
-from gensim import corpora, models, matutils
 from sklearn.preprocessing import normalize
 
+from orangecontrib.text.preprocess.dictionary import Dictionary
 from orangecontrib.text.vectorization.base import BaseVectorizer,\
     SharedTransform, VectorizationComputeValue
 
@@ -69,25 +70,41 @@ class BowVectorizer(BaseVectorizer):
         self.wlocal = wlocal
         self.wglobal = wglobal
 
+    @staticmethod
+    def _count_matrix(documents, dictionary):
+        """ Sparse document-term matrix with word counts """
+        indptr, indices, data = [0], [], []
+        for doc in documents:
+            for index, count in dictionary.doc2bow(doc):
+                indices.append(index)
+                data.append(count)
+            indptr.append(len(indices))
+        return sp.csr_matrix(
+            (np.array(data, dtype=float), indices, indptr),
+            shape=(len(documents), len(dictionary))
+        )
+
     def _transform(self, corpus, source_dict=None, callback=dummy_callback):
         if len(corpus) == 0:
             return corpus
         temp_corpus = list(corpus.ngrams_iterator(' ', include_postags=True))
         if not source_dict:
             corpus.store_tokens(temp_corpus)
-            dic = corpora.Dictionary(temp_corpus, prune_at=None)
+            dic = Dictionary(temp_corpus, prune_at=None)
         else:
             dic = source_dict
         if len(dic) == 0:
             return corpus
         callback(0.3)
-        temp_corpus = [dic.doc2bow(doc) for doc in temp_corpus]
-        model = models.TfidfModel(dictionary=dic, normalize=False,
-                                  wlocal=self.wlocals[self.wlocal],
-                                  wglobal=self.wglobals[self.wglobal])
+        X = self._count_matrix(temp_corpus, dic)
         callback(0.6)
 
-        X = matutils.corpus2csc(model[temp_corpus], dtype=float, num_terms=len(dic)).T
+        doc_freq = np.array([dic.dfs[i] for i in range(len(dic))])
+        weights = np.broadcast_to(
+            self.wglobals[self.wglobal](doc_freq, dic.num_docs), len(dic))
+        X.data = self.wlocals[self.wlocal](X.data) * weights[X.indices]
+        # words that appear in all documents have idf equal to 0
+        X.eliminate_zeros()
         norm = self.norms[self.norm]
         if norm:
             X = norm(X)

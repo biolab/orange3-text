@@ -14,6 +14,6 @@ Topic Modeling
 
 
 
-.. autoclass:: orangecontrib.text.topics.HdpWrapper
+.. autoclass:: orangecontrib.text.topics.NmfWrapper
    :members: fit, transform
    :special-members: __init__

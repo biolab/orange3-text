@@ -1,14 +1,31 @@
-from numpy import float64
-from gensim import models
+import numpy as np
+from sklearn.decomposition import LatentDirichletAllocation
 
-from .topics import GensimWrapper
+from .topics import TopicModel, normalize_rows
 
 
-class LdaWrapper(GensimWrapper):
+class LdaWrapper(TopicModel):
     name = 'Latent Dirichlet Allocation'
-    Model = models.LdaModel
+    method_name = 'LdaModel'
+    # the number of passes over the corpus
+    n_passes = 20
 
-    def __init__(self, **kwargs):
-        # with 200 iterations on pass (default) is usually not enough for all
-        # documents to converge - with 5 it converged in all my cases
-        super().__init__(random_state=0, **kwargs, dtype=float64, iterations=200, passes=5)
+    def _fit(self, X, on_progress):
+        self.model = LatentDirichletAllocation(
+            n_components=self.num_topics,
+            total_samples=X.shape[0],
+            max_doc_update_iter=200,
+            random_state=0,
+        )
+        # equal to fit with learning_method="online", but can report progress
+        for i in range(self.n_passes):
+            self.model.partial_fit(X)
+            on_progress((i + 1) / self.n_passes)
+        self.components = normalize_rows(self.model.components_)
+
+    def _transform(self, X):
+        return self.model.transform(X)
+
+    def log_perplexity(self, corpus):
+        """ Natural logarithm of the perplexity of the corpus """
+        return np.log(self.model.perplexity(self._term_matrix(corpus)))

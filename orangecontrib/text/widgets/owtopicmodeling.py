@@ -11,17 +11,15 @@ from AnyQt.QtWidgets import (QVBoxLayout, QButtonGroup, QRadioButton,
 from Orange.widgets.utils.concurrent import TaskState, ConcurrentWidgetMixin
 from orangewidget.utils.itemdelegates import text_color_for_state
 
-from gensim.models import CoherenceModel
-
 from Orange.widgets import settings
 from Orange.widgets import gui
 from Orange.widgets.settings import DomainContextHandler
 from Orange.widgets.widget import OWWidget, Input, Output, Msg
 from Orange.data import Table
 from orangecontrib.text.corpus import Corpus
-from orangecontrib.text.topics import Topic, Topics, LdaWrapper, HdpWrapper, \
+from orangecontrib.text.topics import Topic, Topics, LdaWrapper, \
     LsiWrapper, NmfWrapper
-from orangecontrib.text.topics.topics import GensimWrapper, infer_ngrams_corpus
+from orangecontrib.text.topics.topics import TopicModel
 
 
 class TopicWidget(gui.OWComponent, QGroupBox):
@@ -82,28 +80,6 @@ class LsiWidget(TopicWidget):
     num_topics = settings.Setting(10)
 
 
-class HdpWidget(TopicWidget):
-    Model = HdpWrapper
-
-    spin_format = '{description}:'
-    parameters = (
-        ('gamma', 'First level concentration (γ)', .1, 10, .5, float),
-        ('alpha', 'Second level concentration (α)', 1, 10, 1, int),
-        ('eta', 'The topic Dirichlet (α)', 0.001, .5, .01, float),
-        ('T', 'Top level truncation level (Τ)', 10, 150, 1, int),
-        ('K', 'Second level truncation level (Κ)', 1, 50, 1, int),
-        ('kappa', 'Learning rate (κ)', .1, 10., .1, float),
-        ('tau', 'Slow down parameter (τ)', 16., 256., 1., float),
-    )
-    gamma = settings.Setting(1)
-    alpha = settings.Setting(1)
-    eta = settings.Setting(.01)
-    T = settings.Setting(150)
-    K = settings.Setting(15)
-    kappa = settings.Setting(1)
-    tau = settings.Setting(64)
-
-
 class NmfWidget(TopicWidget):
     Model = NmfWrapper
 
@@ -123,7 +99,7 @@ def require(attribute):
     return decorator
 
 
-def _run(corpus: Corpus, model: GensimWrapper, state: TaskState):
+def _run(corpus: Corpus, model: TopicModel, state: TaskState):
     def callback(i: float):
         state.set_progress_value(i * 100)
         if state.is_interruption_requested():
@@ -155,26 +131,29 @@ class OWTopicModeling(OWWidget, ConcurrentWidgetMixin):
     methods = [
         (LdaWidget, 'lda'),
         (LsiWidget, 'lsi'),
-        (HdpWidget, 'hdp'),
         (NmfWidget, 'nmf')
     ]
 
     # Settings
-    settings_version = 2
+    settings_version = 3
     autocommit = settings.Setting(True)
     method_index = settings.Setting(0)
 
     lsi = settings.SettingProvider(LsiWidget)
-    hdp = settings.SettingProvider(HdpWidget)
     lda = settings.SettingProvider(LdaWidget)
     nmf = settings.SettingProvider(NmfWidget)
 
     selection = settings.Setting(None, schema_only=True)
+    # set by migration when the workflow used the removed HDP method
+    hdp_replaced = settings.Setting(False, schema_only=True)
 
     control_area_width = 300
 
     class Warning(OWWidget.Warning):
         less_topics_found = Msg('Less topics found than requested.')
+        hdp_replaced = Msg(
+            'Hierarchical Dirichlet Process is no longer available.\n'
+            'Latent Dirichlet Allocation is used instead.')
 
     class Error(OWWidget.Error):
         unexpected_error = Msg("{}")
@@ -225,6 +204,10 @@ class OWTopicModeling(OWWidget, ConcurrentWidgetMixin):
         self.mainArea.layout().addWidget(self.topic_desc)
         self.topic_desc.setFocus()
 
+        if self.hdp_replaced:
+            self.Warning.hdp_replaced()
+            self.hdp_replaced = False
+
     @Inputs.corpus
     def set_data(self, data=None):
         self.Warning.less_topics_found.clear()
@@ -244,6 +227,7 @@ class OWTopicModeling(OWWidget, ConcurrentWidgetMixin):
         new_index = self.button_group.checkedId()
         if self.method_index != new_index:
             self.method_index = new_index
+            self.Warning.hdp_replaced.clear()
             self.toggle_widgets()
             self.commit.deferred()
 
@@ -274,24 +258,13 @@ class OWTopicModeling(OWWidget, ConcurrentWidgetMixin):
         if self.model.actual_topics != self.model.num_topics:
             self.Warning.less_topics_found()
 
-        if self.model.name == "Latent Dirichlet Allocation":
-            bound = self.model.model.log_perplexity(infer_ngrams_corpus(corpus))
-            self.perplexity = "{:.2f}".format(np.exp2(-bound))
+        if hasattr(self.model, "log_perplexity"):
+            # the base of 2 is kept for comparability with previous versions
+            self.perplexity = f"{np.exp2(self.model.log_perplexity(corpus)):.2f}"
         else:
             self.perplexity = "n/a"
-        # for small corpora it is slower to use more processes
-        # there is no good estimation when multiprocessing is helpful, but it is
-        # definitely not helpful for corpora smaller than 100
-        processes = 1 if len(corpus) < 100 else -1
-        cm = CoherenceModel(
-            model=self.model.model,
-            texts=corpus.tokens,
-            corpus=corpus,
-            coherence="c_v",
-            processes=processes,
-        )
-        coherence = cm.get_coherence()
-        self.coherence = "{:.2f}".format(coherence)
+        coherence = self.model.coherence(corpus)
+        self.coherence = "n/a" if np.isnan(coherence) else f"{coherence:.2f}"
 
         self.Outputs.all_topics.send(self.model.get_all_topics_table())
 
@@ -308,7 +281,7 @@ class OWTopicModeling(OWWidget, ConcurrentWidgetMixin):
 
     def send_topic_by_id(self, topic_id=None):
         self.selection = topic_id
-        if self.model.model and topic_id is not None:
+        if self.model.actual_topics and topic_id is not None:
             self.Outputs.selected_topic.send(
                 self.model.get_topics_table_by_id(topic_id))
 
@@ -320,6 +293,17 @@ class OWTopicModeling(OWWidget, ConcurrentWidgetMixin):
             change = {1: 0, 0: 1}
             method_idx = settings["method_index"]
             settings["method_index"] = change.get(method_idx, method_idx)
+        if version < 3:
+            # version 3 removed the third method (hdp); nmf moved to its place
+            settings.pop("hdp", None)
+            method_idx = settings.get("method_index")
+            if method_idx == 2:
+                settings["method_index"] = 0
+                settings["hdp_replaced"] = True
+                # selected topic belongs to a different model
+                settings.pop("selection", None)
+            elif method_idx == 3:
+                settings["method_index"] = 2
 
 
 class TopicViewerTreeWidgetItem(QTreeWidgetItem):
@@ -373,7 +357,7 @@ class TopicViewer(QTreeWidget):
 
     def show_model(self, topic_model, pos_tags=False):
         self.clear()
-        if topic_model.model:
+        if topic_model.actual_topics:
             for i in range(topic_model.num_topics):
                 words, weights = topic_model.get_top_words_by_id(i)
                 if words:

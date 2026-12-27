@@ -1,6 +1,5 @@
 import os
 import re
-import sre_constants
 from typing import Any, Iterable, List, Set
 
 import numpy as np
@@ -556,7 +555,7 @@ class OWCorpusViewer(OWWidget, ConcurrentWidgetMixin):
 
         try:
             reg = re.compile(search_keyword, re.IGNORECASE | re.MULTILINE)
-        except sre_constants.error:
+        except re.error:
             return text
 
         matches = list(reg.finditer(text))

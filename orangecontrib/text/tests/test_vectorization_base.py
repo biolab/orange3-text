@@ -5,6 +5,7 @@ import numpy as np
 import scipy.sparse as sp
 
 from orangecontrib.text.corpus import Corpus
+from orangecontrib.text.preprocess.dictionary import Dictionary
 from orangecontrib.text.vectorization.base import (
     BaseVectorizer,
     VectorizationComputeValue,
@@ -62,6 +63,11 @@ class TestVectorizationComputeValue(unittest.TestCase):
         )
         self.assertIsNone(data.domain["!"].compute_value.variable)
         self.assertIsNone(data.domain["aboard"].compute_value.variable)
+
+        # the pickle contains gensim's Dictionary
+        shared = data.domain["aboard"].compute_value.compute_shared
+        self.assertIs(type(shared.kwargs["source_dict"]), Dictionary)
+        self.assertIsInstance(hash(shared), int)
 
 
 if __name__ == "__main__":

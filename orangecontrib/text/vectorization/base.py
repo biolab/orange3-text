@@ -1,10 +1,11 @@
 from typing import Dict
 
 import numpy as np
-from gensim.corpora import Dictionary
 
 from Orange.data.util import SharedComputeValue
 from Orange.util import dummy_callback
+
+from orangecontrib.text.preprocess.dictionary import Dictionary
 
 
 class BaseVectorizer:
@@ -57,6 +58,11 @@ class SharedTransform:
         self.vectorizer = vectorizer
         self.kwargs = kwargs
 
+    def __setstate__(self, state):
+        """ Older pickles contain gensim's Dictionary; replace it with ours """
+        self.__dict__.update(state)
+        self.kwargs = {k: Dictionary.from_gensim(v) for k, v in self.kwargs.items()}
+
     def __call__(self, corpus):
         if callable(self.preprocessor):
             corpus = self.preprocessor(corpus)
@@ -72,7 +78,7 @@ class SharedTransform:
     @staticmethod
     def __hashable_dict(kwargs: Dict) -> Dict:
         """
-        Gensim Dictionary is not hashable. Replace Dictionary with its id when
+        Dictionary is not hashable. Replace Dictionary with its id when
         in kwargs
         """
         return {k: (id(v) if isinstance(v, Dictionary) else v) for k, v in kwargs.items()}

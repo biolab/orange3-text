@@ -1,0 +1,3 @@
+# newer releases crash when QApplication or WebEngine is created
+PyQt5<5.15.12
+PyQtWebEngine<5.15.8
