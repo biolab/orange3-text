@@ -294,9 +294,16 @@ class TransformerModel(LocalModel):
         done = 0
         cpus = os.cpu_count() or 1
         threads = min(self.MaxThreads, cpus, len(batches))
-        # Threads running in parallel must not compete with threads of BLAS
-        with threadpool_limits(max(1, cpus // threads), user_api="blas"), \
-                ThreadPoolExecutor(threads) as executor:
+        # Threads running in parallel must not compete with threads of BLAS.
+        # OpenBLAS built with OpenMP (conda-forge) can hang if multithreaded
+        # functions are called in parallel, and the limit for OpenMP is valid
+        # only in the thread that sets it, so it is also set in each worker.
+        # The outer limit restores the number of threads at the end.
+        limit = cpus if threads == 1 else 1
+        with threadpool_limits(limit, user_api="blas"), \
+                ThreadPoolExecutor(
+                    threads, initializer=threadpool_limits, initargs=(limit,)
+                ) as executor:
             futures = {executor.submit(embed, batch): batch for batch in batches}
             try:
                 for future in as_completed(futures):

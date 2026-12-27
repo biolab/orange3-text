@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 from Orange.data import Domain, StringVariable, Table
+from threadpoolctl import threadpool_info
 
 from orangecontrib.text import Corpus
 from orangecontrib.text.vectorization import local_models as lm
@@ -136,6 +137,27 @@ class TestTransformerModel(TempHubMixin, unittest.TestCase):
                 self.assertRaises(InterruptedError):
             list(model._embed_batches([[i] for i in range(50)], encodings, callback))
         callback.assert_called_once()
+
+    def test_single_blas_thread_in_workers(self):
+        # OpenBLAS with OpenMP hangs if multithreaded functions run in parallel
+        limits = []
+
+        def embed_batch(*_):
+            limits.extend(lib["num_threads"] for lib in threadpool_info())
+            return np.zeros((1, 4))
+
+        def threads():
+            return [lib["num_threads"] for lib in threadpool_info()]
+
+        before = threads()
+        model, encodings = lm.MiniLM(), [Encoding([0])] * 10
+        with patch.object(model, "_load_network"), \
+                patch.object(model, "_embed_batch", embed_batch), \
+                patch.object(lm.os, "cpu_count", return_value=16):
+            batches = [[i] for i in range(10)]
+            list(model._embed_batches(batches, encodings, lambda _: None))
+        self.assertEqual(set(limits), {1})
+        self.assertEqual(threads(), before)
 
     def test_load_network(self):
         model = lm.MiniLM()
