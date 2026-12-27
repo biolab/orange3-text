@@ -1,7 +1,7 @@
 Topic Modelling
 ===============
 
-Topic modelling with Latent Dirichlet Allocation, Latent Semantic Indexing or Negative Matrix Factorization.
+Topic modelling with Latent Dirichlet Allocation, Latent Semantic Indexing or Non-negative Matrix Factorization.
 
 **Inputs**
 
@@ -15,7 +15,7 @@ Topic modelling with Latent Dirichlet Allocation, Latent Semantic Indexing or Ne
 
 **Topic Modelling** discovers abstract topics in a corpus based on clusters of words found in each document and their respective frequency. A document typically contains multiple topics in different proportions, thus the widget also reports on the topic weight per document.
 
-The widget supports Latent Dirichlet Allocation (LDA), Latent Semantic Indexing (LSI) and Negative Matrix Factorization (NMF).
+The widget supports Latent Dirichlet Allocation (LDA), Latent Semantic Indexing (LSI) and Non-negative Matrix Factorization (NMF).
 
 LSI can return both positive and negative words (words that are in a topic and those that aren't) and concurrently topic weights, that can be positive or negative. As stated by the developer of gensim, Radim Řehůřek: *"LSI topics are not supposed to make sense; since LSI allows negative numbers, it boils down to delicate cancellations between topics and there's no straightforward way to interpret a topic."*
 
@@ -26,7 +26,7 @@ LDA and NMF can be more easily interpreted, since their weights are never negati
 1. Topic modelling algorithm:
    - [Latent Semantic Indexing](https://en.wikipedia.org/wiki/Latent_semantic_analysis). Returns both negative and positive words and topic weights.
    - [Latent Dirichlet Allocation](https://en.wikipedia.org/wiki/Latent_Dirichlet_allocation)
-   - [Negative Matrix Factorization](https://en.wikipedia.org/wiki/Non-negative_matrix_factorization)
+   - [Non-negative Matrix Factorization](https://en.wikipedia.org/wiki/Non-negative_matrix_factorization)
 2. Parameters for the algorithm. All methods accept the number of topics modelled, with the default set to 10.
 3. Produce a report.
 4. If *Commit Automatically* is on, changes are communicated automatically. Alternatively press *Commit*.

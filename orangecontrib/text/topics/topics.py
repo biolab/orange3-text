@@ -203,8 +203,8 @@ class TopicModel:
             X.append(weights)
         X = np.array(X)
 
-        # take only first n_topics; e.g. when user requested 10, but LSI
-        # returns only 9 — when the rank is lower than num_topics requested
+        # the model can return fewer topics than requested, e.g. LSI if the
+        # rank of the document-term matrix is lower than num_topics
         names = np.array(self.topic_names[:n_topics], dtype=object)[:, None]
 
         attrs = [ContinuousVariable(w) for w in sorted_words]

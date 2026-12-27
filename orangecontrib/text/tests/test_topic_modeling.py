@@ -175,10 +175,9 @@ class TestTermMatrix(unittest.TestCase):
 
 
 class TestCoherence(unittest.TestCase):
-    def test_same_as_gensim(self):
+    def test_values(self):
         texts = [d.split() for d in ("a b c d", "a b c", "c d e", "e f", "a f g h")]
         topics = [["a", "b", "c"], ["e", "f", "d"]]
-        # computed with gensim 4.4.0, CoherenceModel(..., coherence="c_v")
         self.assertAlmostEqual(0.6439530, coherence_cv(topics, texts), 6)
         self.assertAlmostEqual(
             0.4620385, coherence_cv(topics, texts, window_size=2), 6)

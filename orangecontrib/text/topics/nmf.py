@@ -4,7 +4,7 @@ from .topics import TopicModel, normalize_rows
 
 
 class NmfWrapper(TopicModel):
-    name = 'Negative Matrix Factorization'
+    name = 'Non-negative Matrix Factorization'
     method_name = 'Nmf'
 
     def _fit(self, X, on_progress):

@@ -102,7 +102,7 @@ class TestTopicModeling(WidgetTest):
             settings = {"__version__": version, "method_index": 3}
             widget = self.create_widget(OWTopicModeling, stored_settings=settings)
             self.assertEqual(2, widget.method_index)
-            self.assertEqual("Negative Matrix Factorization", widget.model.name)
+            self.assertEqual("Non-negative Matrix Factorization", widget.model.name)
             self.assertFalse(widget.Warning.hdp_replaced.is_shown())
 
 
